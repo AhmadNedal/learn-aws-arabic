@@ -1,0 +1,29 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "aws-arabic",
+  "compatibility_date": "2026-12-01",
+  "main": "worker/index.ts",
+  // يبني الموقع قبل النشر حتى لو كان أمر البناء فارغاً في إعدادات Cloudflare
+  "build": {
+    "command": "npm run build"
+  },
+  "assets": {
+    "directory": "./dist",
+    "binding": "ASSETS",
+    // الصفحات العامة لها ملفات HTML جاهزة (services/ec2.html...)، وباقي المسارات (مثل /builder) تعرض index.html
+    "not_found_handling": "single-page-application",
+    // "/" يمر على الـ Worker ليقدّم home.html الجاهزة لمحركات البحث
+    "run_worker_first": ["/api/*", "/"]
+  },
+  // قاعدة بيانات الحسابات والمزامنة. تُنشأ تلقائياً عند أول نشر (wrangler 4.45 أو أحدث)،
+  // والجداول تُنشأ من الـ Worker نفسه عند أول طلب.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "aws-arabic-db"
+    }
+  ],
+  "observability": {
+    "enabled": true
+  }
+}

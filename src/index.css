@@ -1,0 +1,361 @@
+@import '@fontsource/ibm-plex-sans-arabic/300.css';
+@import '@fontsource/ibm-plex-sans-arabic/400.css';
+@import '@fontsource/ibm-plex-sans-arabic/500.css';
+@import '@fontsource/ibm-plex-sans-arabic/600.css';
+@import '@fontsource/ibm-plex-sans-arabic/700.css';
+@import '@fontsource/jetbrains-mono/400.css';
+@import '@fontsource/jetbrains-mono/500.css';
+@import '@xyflow/react/dist/style.css';
+@import 'tailwindcss';
+
+@theme {
+  --font-sans: 'IBM Plex Sans Arabic', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+
+  --color-bg: #080b14;
+  --color-bg-2: #101522;
+  --color-card: #141b2b;
+  --color-card-2: #1a2236;
+  --color-line: rgb(148 163 184 / 0.12);
+  --color-line-strong: rgb(148 163 184 / 0.22);
+  --color-aws: #ff9900;
+  --color-aws-soft: rgb(255 153 0 / 0.12);
+  --color-accent: #7c8cff;
+  --color-accent-soft: rgb(124 140 255 / 0.14);
+  --color-success: #22c55e;
+  --color-warning: #f59e0b;
+  --color-danger: #f43f5e;
+  --color-fg: #f8fafc;
+  --color-muted: #94a3b8;
+  --color-subtle: #64748b;
+
+  /* ألوان دلالية تتبدل مع الوضع الفاتح */
+  --color-card-3: #1f2840;
+  --color-panel: #0d1220;
+  --color-panel-2: #111727;
+  --color-pop: #1b2336;
+  --color-tint: #ffffff;
+  --color-body: #cbd5e1;
+  --color-warning-fg: #fde68a;
+  --color-danger-fg: #fca5a5;
+  --color-success-fg: #bbf7d0;
+  --color-sky-fg: #7dd3fc;
+  --color-aws-fg: #ffd8a0;
+  --color-accent-fg: #c7d2fe;
+  --color-aws-tint: #2a1d08;
+  --color-danger-tint: #2a1316;
+  --color-success-tint: #0d2016;
+  --color-warning-tint: #2a2614;
+  /* كتل الكود تبقى داكنة في الوضعين */
+  --color-code: #0b0f1a;
+  --color-code-fg: #cbd5e1;
+
+  --shadow-soft: 0 1px 0 0 rgb(255 255 255 / 0.03) inset, 0 8px 24px -12px rgb(0 0 0 / 0.6);
+  --shadow-pop: 0 1px 0 0 rgb(255 255 255 / 0.05) inset, 0 24px 60px -20px rgb(0 0 0 / 0.75);
+
+  --animate-fade-in: fade-in 0.35s ease both;
+}
+
+/* حركة الطلبات على الأسهم أثناء محاكاة الضغط */
+@keyframes edge-flow {
+  to {
+    stroke-dashoffset: -28;
+  }
+}
+.edge-flow {
+  animation: edge-flow 0.9s linear infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .edge-flow {
+    animation: none;
+  }
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@layer base {
+  html {
+    color-scheme: dark;
+    -webkit-text-size-adjust: 100%;
+  }
+  html,
+  body,
+  #root {
+    min-height: 100%;
+  }
+  body {
+    background: var(--color-bg);
+    color: var(--color-fg);
+    font-family: var(--font-sans);
+    font-feature-settings: 'kern';
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+    line-height: 1.75;
+  }
+  h1,
+  h2,
+  h3,
+  h4 {
+    line-height: 1.45;
+    text-wrap: balance;
+  }
+  p {
+    text-wrap: pretty;
+  }
+  ::selection {
+    background: rgb(124 140 255 / 0.35);
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 2px;
+  }
+  button {
+    cursor: pointer;
+  }
+  /* عمود واحد افتراضياً حتى لا تتمدد الشبكات خارج الشاشة على الجوال */
+  .grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  button:disabled {
+    cursor: not-allowed;
+  }
+  code,
+  kbd,
+  pre {
+    font-family: var(--font-mono);
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgb(148 163 184 / 0.35) transparent;
+  }
+}
+
+@layer components {
+  /* مصطلح تقني إنجليزي داخل نص عربي */
+  .ltr {
+    direction: ltr;
+    unicode-bidi: isolate;
+  }
+  .card {
+    background: var(--color-card);
+    border: 1px solid var(--color-line);
+    border-radius: 1rem;
+    box-shadow: var(--shadow-soft);
+  }
+  .surface {
+    background: var(--color-bg-2);
+    border: 1px solid var(--color-line);
+  }
+  .field {
+    width: 100%;
+    background: var(--color-bg);
+    border: 1px solid var(--color-line-strong);
+    border-radius: 0.65rem;
+    padding: 0.55rem 0.8rem;
+    color: var(--color-fg);
+    font-size: 0.9rem;
+    transition:
+      border-color 0.15s,
+      box-shadow 0.15s;
+  }
+  .field::placeholder {
+    color: var(--color-subtle);
+  }
+  .field:focus {
+    outline: none;
+    border-color: var(--color-accent);
+    box-shadow: 0 0 0 3px rgb(124 140 255 / 0.18);
+  }
+  .grid-bg {
+    background-image:
+      linear-gradient(to right, rgb(148 163 184 / 0.05) 1px, transparent 1px),
+      linear-gradient(to bottom, rgb(148 163 184 / 0.05) 1px, transparent 1px);
+    background-size: 44px 44px;
+  }
+  /* مصطلح من القاموس داخل النص */
+  .glossary-term {
+    cursor: help;
+    border-radius: 3px;
+    text-decoration: underline dotted;
+    text-decoration-color: color-mix(in oklab, var(--color-accent) 70%, transparent);
+    text-underline-offset: 4px;
+    text-decoration-thickness: 1.5px;
+    transition: background-color 0.15s;
+  }
+  .glossary-term:hover,
+  .glossary-term:focus-visible {
+    background: var(--color-accent-soft);
+  }
+  .prose-ar p + p {
+    margin-top: 0.75rem;
+  }
+}
+
+
+/* ------------------------------ الوضع الفاتح ------------------------------ */
+:root[data-theme='light'] {
+  color-scheme: light;
+  --color-bg: #f5f7fb;
+  --color-bg-2: #ffffff;
+  --color-card: #ffffff;
+  --color-card-2: #f1f4f9;
+  --color-card-3: #e7ecf4;
+  --color-line: rgb(15 23 42 / 0.09);
+  --color-line-strong: rgb(15 23 42 / 0.17);
+  --color-aws-soft: rgb(255 153 0 / 0.16);
+  --color-accent: #5566e8;
+  --color-accent-soft: rgb(85 102 232 / 0.12);
+  --color-success: #16a34a;
+  --color-warning: #d97706;
+  --color-danger: #e11d48;
+  --color-fg: #0f172a;
+  --color-muted: #475569;
+  --color-subtle: #64748b;
+  --color-panel: #ffffff;
+  --color-panel-2: #ffffff;
+  --color-pop: #ffffff;
+  --color-tint: #0f172a;
+  --color-body: #334155;
+  --color-warning-fg: #92400e;
+  --color-danger-fg: #b91c1c;
+  --color-success-fg: #166534;
+  --color-sky-fg: #0369a1;
+  --color-aws-fg: #9a3412;
+  --color-accent-fg: #3f4fc9;
+  --color-aws-tint: #fff4e2;
+  --color-danger-tint: #fff1f2;
+  --color-success-tint: #effdf4;
+  --color-warning-tint: #fffbeb;
+  --color-code: #0f172a;
+  --shadow-soft: 0 1px 2px 0 rgb(15 23 42 / 0.05), 0 8px 24px -14px rgb(15 23 42 / 0.18);
+  --shadow-pop: 0 1px 2px 0 rgb(15 23 42 / 0.06), 0 24px 60px -24px rgb(15 23 42 / 0.3);
+
+  --zone-region: #0f766e;
+  --zone-vpc: #6d28d9;
+  --zone-az: #0f766e;
+  --zone-public: #4d7c0f;
+  --zone-private: #0f766e;
+  --zone-sg: #be123c;
+  --zone-dc: #475569;
+  --zone-asg: #c2410c;
+}
+:root {
+  --zone-region: #2dd4bf;
+  --zone-vpc: #a78bfa;
+  --zone-az: #5eead4;
+  --zone-public: #a3e635;
+  --zone-private: #5eead4;
+  --zone-sg: #fb7185;
+  --zone-dc: #cbd5e1;
+  --zone-asg: #fdba74;
+}
+:root[data-theme='light'] body {
+  -webkit-font-smoothing: auto;
+}
+/* أيقونات المستخدمين والإنترنت مصممة فاتحة للخلفية الداكنة */
+:root[data-theme='light'] .icon-general {
+  filter: brightness(0.28);
+}
+:root[data-theme='light'] .react-flow {
+  --xy-edge-stroke: rgb(85 102 232 / 0.6);
+  --xy-minimap-background-color: #ffffff;
+  --xy-minimap-mask-background-color: rgb(241 244 249 / 0.75);
+  --xy-minimap-node-background-color: #cbd5e1;
+  --xy-selection-background-color: rgb(85 102 232 / 0.08);
+  --xy-handle-border-color: #ffffff;
+}
+:root[data-theme='light'] .react-flow__resize-control.handle {
+  border-color: #ffffff;
+}
+
+/* ------------------------------ React Flow ------------------------------ */
+.react-flow {
+  --xy-background-color: transparent;
+  --xy-edge-stroke: rgb(124 140 255 / 0.55);
+  --xy-edge-stroke-selected: #ff9900;
+  --xy-connectionline-stroke: #ff9900;
+  --xy-minimap-background-color: #0d1220;
+  --xy-minimap-mask-background-color: rgb(8 11 20 / 0.7);
+  --xy-minimap-node-background-color: #2a3450;
+  --xy-controls-button-background-color: #141b2b;
+  --xy-controls-button-background-color-hover: #1a2236;
+  --xy-controls-button-color: #cbd5e1;
+  --xy-controls-button-border-color: rgb(148 163 184 / 0.15);
+  --xy-selection-background-color: rgb(124 140 255 / 0.08);
+  --xy-selection-border: 1px dashed rgb(124 140 255 / 0.6);
+  --xy-handle-background-color: #ff9900;
+  --xy-handle-border-color: #080b14;
+  --xy-attribution-background-color: transparent;
+}
+.react-flow__minimap {
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--color-line);
+}
+.react-flow__controls {
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--color-line);
+  box-shadow: var(--shadow-soft);
+}
+.react-flow__handle {
+  width: 10px;
+  height: 10px;
+  border-width: 2px;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+.react-flow__node:hover .react-flow__handle,
+.react-flow__node.selected .react-flow__handle,
+.react-flow.connecting .react-flow__handle {
+  opacity: 1;
+}
+.react-flow__edge.selected .edge-path,
+.react-flow__edge:hover .edge-path {
+  stroke: #ff9900;
+}
+.react-flow__attribution {
+  background: transparent;
+  opacity: 0.45;
+  font-size: 9px;
+}
+.react-flow__attribution a {
+  color: var(--color-subtle);
+}
+.react-flow__node-zone {
+  pointer-events: none;
+}
+.react-flow__node-zone .zone-handle {
+  pointer-events: all;
+}
+.react-flow__resize-control.handle {
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+  background: #ff9900;
+  border-color: #080b14;
+}
+.react-flow__resize-control.line {
+  border-color: rgb(255 153 0 / 0.5);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+.react-flow__node-zone .react-flow__resize-control {
+  pointer-events: all;
+}

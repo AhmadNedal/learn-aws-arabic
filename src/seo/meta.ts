@@ -1,0 +1,393 @@
+/**
+ * بيانات محركات البحث لكل صفحة عامة: العنوان والوصف والرابط الأساسي والبيانات المنظمة.
+ * يستخدمها المتصفح عند التنقل، وسكربت البناء لتوليد صفحات HTML جاهزة وخريطة الموقع.
+ */
+import { learnableServices, serviceById } from '@/data/awsServices'
+import { glossary } from '@/data/glossary'
+import { examMetas } from '@/data/exams/meta'
+import { challenges, challengeById } from '@/data/challenges'
+import { fixChallenges, fixChallengeById } from '@/data/fixChallenges'
+import { interviews, interviewById } from '@/data/interviews'
+import { learningPaths, pathById } from '@/data/learningPaths'
+import { templates } from '@/data/templates'
+import { SITE_NAME, SITE_URL, absolute } from './site'
+
+export interface Crumb {
+  name: string
+  path: string
+}
+
+export interface SeoMeta {
+  path: string
+  title: string
+  /** العنوان الرئيسي (h1) في النسخة الثابتة */
+  heading: string
+  description: string
+  type: 'website' | 'article'
+  noindex: boolean
+  image: string
+  jsonLd: Record<string, unknown>[]
+  breadcrumbs: Crumb[]
+  /** أولوية الصفحة في خريطة الموقع */
+  priority: number
+}
+
+const DEFAULT_IMAGE = '/og/default.png'
+const MAX_DESC = 158
+
+/** وصف بطول مناسب لنتائج البحث، يُقص عند حدود الكلمات */
+export function clip(text: string, max = MAX_DESC): string {
+  const s = text.replace(/\s+/g, ' ').trim()
+  if (s.length <= max) return s
+  const cut = s.slice(0, max - 1)
+  return `${cut.slice(0, Math.max(cut.lastIndexOf(' '), max - 20)).replace(/[،,.؛:\s]+$/, '')}…`
+}
+
+const title = (page: string) => `${page} | ${SITE_NAME}`
+
+const website = {
+  '@type': 'WebSite',
+  '@id': `${SITE_URL}/#website`,
+  name: SITE_NAME,
+  alternateName: 'Sahaba',
+  url: `${SITE_URL}/`,
+  inLanguage: 'ar',
+  description: 'منصة عربية مجانية لتعلّم خدمات AWS وتصميم البنى السحابية.',
+}
+const publisher = { '@type': 'Organization', name: SITE_NAME, url: `${SITE_URL}/` }
+
+function breadcrumbLd(crumbs: Crumb[]) {
+  return {
+    '@type': 'BreadcrumbList',
+    itemListElement: crumbs.map((c, i) => ({ '@type': 'ListItem', position: i + 1, name: c.name, item: absolute(c.path) })),
+  }
+}
+
+function itemList(name: string, items: { name: string; path: string }[]) {
+  return {
+    '@type': 'ItemList',
+    name,
+    numberOfItems: items.length,
+    itemListElement: items.map((x, i) => ({ '@type': 'ListItem', position: i + 1, name: x.name, url: absolute(x.path) })),
+  }
+}
+
+const HOME: Crumb = { name: 'الرئيسية', path: '/' }
+
+function page(path: string, t: string, description: string, opts: Partial<Omit<SeoMeta, 'path' | 'title' | 'description'>> & { crumbs?: Crumb[] } = {}): SeoMeta {
+  const suffix = ` | ${SITE_NAME}`
+  const crumbs = opts.crumbs ?? []
+  const jsonLd = [...(opts.jsonLd ?? [])]
+  if (crumbs.length > 1) jsonLd.push(breadcrumbLd(crumbs))
+  return {
+    path,
+    title: t,
+    heading: opts.heading ?? (t.endsWith(suffix) ? t.slice(0, -suffix.length) : t),
+    description: clip(description),
+    type: opts.type ?? 'website',
+    noindex: opts.noindex ?? false,
+    image: opts.image ?? DEFAULT_IMAGE,
+    jsonLd: jsonLd.map((x) => ({ '@context': 'https://schema.org', ...x })),
+    breadcrumbs: crumbs,
+    priority: opts.priority ?? 0.6,
+  }
+}
+
+const PRIVATE: Record<string, string> = {
+  '/builder': 'مصمم البنية السحابية',
+  '/my-architectures': 'تصاميمي',
+  '/settings': 'الإعدادات',
+  '/achievements': 'الإنجازات',
+  '/welcome': 'ابدأ رحلتك',
+  '/share': 'تصميم مُشارَك',
+}
+
+/** بيانات الصفحة حسب المسار. أي مسار غير معروف أو شخصي يُعلَّم بعدم الفهرسة */
+export function seoFor(rawPath: string): SeoMeta {
+  const path = rawPath.replace(/\/+$/, '') || '/'
+  const parts = path.split('/').filter(Boolean)
+
+  if (path === '/')
+    return page(
+      '/',
+      `${SITE_NAME}: تعلّم AWS بالعربي وصمّم بنيتك السحابية`,
+      'منصة عربية مجانية لتعلّم خدمات AWS: شرح عربي لأكثر من 50 خدمة، ومصمم بنية سحابية بالسحب والإفلات مع محاكاة الضغط والأعطال، وامتحانات تجريبية للشهادات، وتمارين مقابلات System Design.',
+      {
+        heading: 'تعلّم AWS بالعربي، وصمّم بنيتك السحابية بإيدك',
+        jsonLd: [website, { ...publisher, '@type': 'EducationalOrganization', description: website.description }],
+        priority: 1,
+      },
+    )
+
+  if (PRIVATE[path] || (parts[0] === 'exams' && (parts[2] === 'run' || parts[2] === 'attempts'))) return page(path, title(PRIVATE[path] ?? 'الامتحانات التجريبية'), website.description, { noindex: true })
+
+  switch (parts[0]) {
+    case 'services': {
+      if (parts.length === 1) {
+        const items = learnableServices.map((s) => ({ name: s.name, path: `/services/${s.id}` }))
+        return page(
+          '/services',
+          title(`خدمات AWS مشروحة بالعربي (${learnableServices.length} خدمة)`),
+          `شرح عربي مبسّط لـ ${learnableServices.length} خدمة من خدمات AWS: الحوسبة والتخزين وقواعد البيانات والشبكات والأمان والمراقبة. لكل خدمة: شو هي، وليش بنستخدمها، وكيف بتشتغل، وأمثلة واقعية.`,
+          {
+            jsonLd: [{ '@type': 'CollectionPage', name: 'خدمات AWS بالعربي', inLanguage: 'ar', isPartOf: { '@id': website['@id'] }, mainEntity: itemList('خدمات AWS', items) }],
+            crumbs: [HOME, { name: 'خدمات AWS', path: '/services' }],
+            priority: 0.9,
+          },
+        )
+      }
+      const s = serviceById[parts[1]]
+      if (!s || !s.learnable || parts.length > 2) break
+      const p = `/services/${s.id}`
+      return page(p, title(`شرح ${s.name} بالعربي مع أمثلة`), `${s.description} تعلّم متى تستخدم ${s.shortName} وكيف تربطها بباقي خدمات AWS، مع أمثلة عملية وأفضل الممارسات بالعربي.`, {
+        type: 'article',
+        heading: `${s.name}: ${s.role}`,
+        jsonLd: [
+          {
+            '@type': 'TechArticle',
+            headline: `${s.name}: ${s.role}`,
+            description: s.description,
+            inLanguage: 'ar',
+            url: absolute(p),
+            about: { '@type': 'Thing', name: s.name },
+            educationalLevel: 'beginner',
+            isPartOf: { '@id': website['@id'] },
+            publisher,
+          },
+        ],
+        crumbs: [HOME, { name: 'خدمات AWS', path: '/services' }, { name: s.name, path: p }],
+        image: `/og/default.png`,
+        priority: 0.8,
+      })
+    }
+    case 'glossary':
+      if (parts.length > 1) break
+      return page(
+        '/glossary',
+        title(`قاموس مصطلحات AWS والسحابة بالعربي (${glossary.length} مصطلحاً)`),
+        `${glossary.length} مصطلحاً من مصطلحات الحوسبة السحابية و AWS بالإنجليزي مع شرح عربي واضح: Region و Availability Zone و Auto Scaling و VPC و IAM وغيرها.`,
+        {
+          jsonLd: [
+            {
+              '@type': 'DefinedTermSet',
+              '@id': absolute('/glossary#set'),
+              name: 'قاموس مصطلحات AWS والسحابة',
+              inLanguage: 'ar',
+              url: absolute('/glossary'),
+              hasDefinedTerm: glossary.map((g) => ({ '@type': 'DefinedTerm', '@id': absolute(`/glossary#${g.id}`), name: g.term, alternateName: g.ar, description: g.def, inDefinedTermSet: absolute('/glossary#set') })),
+            },
+          ],
+          crumbs: [HOME, { name: 'قاموس المصطلحات', path: '/glossary' }],
+          priority: 0.9,
+        },
+      )
+    case 'exams': {
+      if (parts.length === 1)
+        return page(
+          '/exams',
+          title('امتحانات AWS تجريبية بالعربي'),
+          'امتحانات تجريبية مجانية بالعربي لشهادتي AWS Cloud Practitioner و Solutions Architect Associate: 65 سؤالاً بنفس توزيع المجالات الرسمي، مع مؤقت ونتيجة وشرح لكل جواب.',
+          {
+            jsonLd: [
+              {
+                '@type': 'CollectionPage',
+                name: 'امتحانات AWS التجريبية',
+                inLanguage: 'ar',
+                mainEntity: itemList(
+                  'الامتحانات',
+                  examMetas.map((e) => ({ name: e.name, path: `/exams/${e.id}` })),
+                ),
+              },
+            ],
+            crumbs: [HOME, { name: 'الامتحانات التجريبية', path: '/exams' }],
+            priority: 0.9,
+          },
+        )
+      const e = examMetas.find((x) => x.id === parts[1])
+      if (!e || parts.length > 2) break
+      const p = `/exams/${e.id}`
+      return page(
+        p,
+        title(`امتحان ${e.code} تجريبي بالعربي (${e.id === 'clf' ? 'Cloud Practitioner' : 'Solutions Architect'})`),
+        `${e.questionCount} سؤالاً تدريبياً بالعربي لامتحان ${e.name} خلال ${e.minutes} دقيقة. ${e.description} نتيجة مفصلة لكل مجال وشرح لكل جواب ومراجعة للأخطاء.`,
+        {
+          jsonLd: [
+            {
+              '@type': 'Quiz',
+              name: `امتحان ${e.name} التجريبي`,
+              about: { '@type': 'Thing', name: e.name },
+              description: e.description,
+              inLanguage: 'ar',
+              url: absolute(p),
+              timeRequired: `PT${e.minutes}M`,
+              educationalLevel: e.level,
+              isAccessibleForFree: true,
+              publisher,
+            },
+          ],
+          crumbs: [HOME, { name: 'الامتحانات التجريبية', path: '/exams' }, { name: e.code, path: p }],
+          priority: 0.9,
+        },
+      )
+    }
+    case 'paths': {
+      if (parts.length === 1)
+        return page('/paths', title('مسارات تعلّم AWS بالعربي'), `${learningPaths.length} مسارات تعليمية منظمة لتعلّم AWS بالعربي من الصفر حتى تصميم بنى سحابية حقيقية والتحضير للشهادات.`, {
+          jsonLd: [
+            {
+              '@type': 'CollectionPage',
+              name: 'المسارات التعليمية',
+              inLanguage: 'ar',
+              mainEntity: itemList(
+                'المسارات',
+                learningPaths.map((x) => ({ name: x.title, path: `/paths/${x.id}` })),
+              ),
+            },
+          ],
+          crumbs: [HOME, { name: 'المسارات التعليمية', path: '/paths' }],
+          priority: 0.8,
+        })
+      const lp = pathById[parts[1]]
+      if (!lp || parts.length > 2) break
+      const p = `/paths/${lp.id}`
+      return page(p, title(lp.title), lp.description, {
+        jsonLd: [
+          {
+            '@type': 'Course',
+            name: lp.title,
+            description: lp.description,
+            inLanguage: 'ar',
+            url: absolute(p),
+            provider: publisher,
+            isAccessibleForFree: true,
+            timeRequired: `PT${lp.hours}H`,
+            hasCourseInstance: { '@type': 'CourseInstance', courseMode: 'online', courseWorkload: `PT${lp.hours}H` },
+            offers: { '@type': 'Offer', price: 0, priceCurrency: 'USD', category: 'Free' },
+          },
+        ],
+        crumbs: [HOME, { name: 'المسارات التعليمية', path: '/paths' }, { name: lp.title, path: p }],
+        priority: 0.8,
+      })
+    }
+    case 'challenges': {
+      if (parts.length === 1)
+        return page('/challenges', title('تحديات تصميم AWS عملية'), 'تحديات عملية لتصميم بنى AWS لسيناريوهات واقعية، وتحديات «صلّح التصميم» لاكتشاف مشاكل الأمان والاعتمادية والأداء والتكلفة في تصاميم جاهزة.', {
+          jsonLd: [
+            {
+              '@type': 'CollectionPage',
+              name: 'التحديات',
+              inLanguage: 'ar',
+              mainEntity: itemList('التحديات', [...fixChallenges.map((c) => ({ name: c.title, path: `/challenges/fix/${c.id}` })), ...challenges.map((c) => ({ name: c.title, path: `/challenges/${c.id}` }))]),
+            },
+          ],
+          crumbs: [HOME, { name: 'التحديات', path: '/challenges' }],
+          priority: 0.8,
+        })
+      if (parts[1] === 'fix') {
+        const c = fixChallengeById[parts[2]]
+        if (!c || parts.length > 3) break
+        const p = `/challenges/fix/${c.id}`
+        return page(p, title(`صلّح التصميم: ${c.title}`), c.scenario, {
+          jsonLd: [
+            { '@type': 'LearningResource', name: c.title, description: c.scenario, learningResourceType: 'Exercise', inLanguage: 'ar', url: absolute(p), isAccessibleForFree: true, timeRequired: `PT${c.minutes}M` },
+          ],
+          crumbs: [HOME, { name: 'التحديات', path: '/challenges' }, { name: c.title, path: p }],
+        })
+      }
+      const c = challengeById[parts[1]]
+      if (!c || parts.length > 2) break
+      const p = `/challenges/${c.id}`
+      return page(p, title(c.title.length > 50 ? c.title : `تحدي: ${c.title}`), c.scenario, {
+        jsonLd: [{ '@type': 'LearningResource', name: c.title, description: c.scenario, learningResourceType: 'Exercise', inLanguage: 'ar', url: absolute(p), isAccessibleForFree: true, timeRequired: `PT${c.minutes}M` }],
+        crumbs: [HOME, { name: 'التحديات', path: '/challenges' }, { name: c.title, path: p }],
+      })
+    }
+    case 'interviews': {
+      if (parts.length === 1)
+        return page(
+          '/interviews',
+          title('تمارين مقابلات System Design بالعربي'),
+          'تدرّب على أسئلة مقابلات System Design الشائعة بالعربي: صمّم أنظمة مثل إنستغرام وواتساب وكريم على AWS خلال وقت محدد، وخذ تقييماً مفصلاً ورأي مقابِل.',
+          {
+            jsonLd: [
+              {
+                '@type': 'CollectionPage',
+                name: 'مقابلات System Design',
+                inLanguage: 'ar',
+                mainEntity: itemList(
+                  'التمارين',
+                  interviews.map((x) => ({ name: x.title, path: `/interviews/${x.id}` })),
+                ),
+              },
+            ],
+            crumbs: [HOME, { name: 'مقابلات System Design', path: '/interviews' }],
+            priority: 0.8,
+          },
+        )
+      const q = interviewById[parts[1]]
+      if (!q || parts.length > 2) break
+      const p = `/interviews/${q.id}`
+      return page(p, title(q.title), `${q.prompt} المتطلبات: ${q.nonFunctional[0]}.`, {
+        jsonLd: [
+          { '@type': 'LearningResource', name: q.title, description: q.prompt, learningResourceType: 'Interview practice', inLanguage: 'ar', url: absolute(p), isAccessibleForFree: true, timeRequired: `PT${q.minutes}M` },
+        ],
+        crumbs: [HOME, { name: 'مقابلات System Design', path: '/interviews' }, { name: q.title, path: p }],
+      })
+    }
+    case 'daily':
+      if (parts.length > 1) break
+      return page('/daily', title('تحدّي AWS اليومي: سؤال كل يوم بالعربي'), 'سؤال واحد كل يوم من أسئلة شهادات AWS (Cloud Practitioner و Solutions Architect) مع شرح عربي للإجابة. جاوب بدقيقة وحافظ على سلسلة أيامك.', {
+        crumbs: [HOME, { name: 'تحدّي اليوم', path: '/daily' }],
+        priority: 0.7,
+      })
+    case 'templates':
+      if (parts.length > 1) break
+      return page(
+        '/templates',
+        title('تصاميم AWS جاهزة'),
+        `${templates.length} تصاميم AWS جاهزة ومشروحة بالعربي: موقع ثابت، و API بدون خوادم، وتطبيق بثلاث طبقات، ونظام قائم على الأحداث، وغيرها. افتحها بالمصمم وعدّل عليها.`,
+        {
+          jsonLd: [
+            {
+              '@type': 'CollectionPage',
+              name: 'التصاميم الجاهزة',
+              inLanguage: 'ar',
+              mainEntity: itemList(
+                'التصاميم',
+                templates.map((x) => ({ name: x.name, path: '/templates' })),
+              ),
+            },
+          ],
+          crumbs: [HOME, { name: 'التصاميم الجاهزة', path: '/templates' }],
+          priority: 0.7,
+        },
+      )
+  }
+  return page(path, title('الصفحة غير موجودة'), website.description, { noindex: true })
+}
+
+/** وسوم غلاف التطبيق (index.html) الذي يُقدَّم للصفحات الخاصة وغير المعروفة */
+export function shellMeta(): SeoMeta {
+  return { ...seoFor('/'), path: '/', noindex: true, jsonLd: [] }
+}
+
+/** كل الصفحات العامة القابلة للفهرسة */
+export function publicPaths(): string[] {
+  return [
+    '/',
+    '/services',
+    ...learnableServices.map((s) => `/services/${s.id}`),
+    '/glossary',
+    '/daily',
+    '/exams',
+    ...examMetas.map((e) => `/exams/${e.id}`),
+    '/paths',
+    ...learningPaths.map((p) => `/paths/${p.id}`),
+    '/challenges',
+    ...fixChallenges.map((c) => `/challenges/fix/${c.id}`),
+    ...challenges.map((c) => `/challenges/${c.id}`),
+    '/interviews',
+    ...interviews.map((q) => `/interviews/${q.id}`),
+    '/templates',
+  ]
+}

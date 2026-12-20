@@ -1,0 +1,127 @@
+import type { Challenge } from '@/types'
+
+const COMPUTE = ['ec2', 'ecs', 'eks', 'fargate', 'lambda', 'beanstalk']
+
+export const challenges: Challenge[] = [
+  {
+    id: 'scalable-ecommerce',
+    title: 'صمّم بنية سحابية لمتجر إلكتروني قابل للتوسع',
+    scenario:
+      'متجر إلكتروني ناشئ يبيع الملابس في دول الخليج. حركته عادية معظم السنة، لكنها تتضاعف عشر مرات خلال موسم التخفيضات. يريد المتجر صفحات سريعة، وصوراً كثيرة للمنتجات، ونظاماً لا يتوقف عند الضغط.',
+    requirements: [
+      'توزيع المحتوى والصور بسرعة للمستخدمين.',
+      'توزيع الطلبات على عدة خوادم أو حاويات.',
+      'توسع تلقائي للحوسبة حسب الحمل.',
+      'قاعدة بيانات للمنتجات والطلبات.',
+      'تخزين مؤقت لتخفيف القراءات المتكررة.',
+      'مراقبة الأداء والأخطاء.',
+    ],
+    constraints: ['قاعدة البيانات يجب ألا تكون مكشوفة للإنترنت.', 'الميزانية متوسطة، فتجنب الخدمات غير الضرورية.'],
+    objectives: ['التعامل مع ذروة عشرة أضعاف دون توقف.', 'زمن تحميل منخفض لصفحات المنتجات.', 'فصل واضح بين الطبقات.'],
+    difficulty: 'intermediate',
+    suggestedServices: ['route53', 'cloudfront', 's3', 'elb', 'ec2', 'rds', 'elasticache', 'cloudwatch'],
+    tags: ['real-architectures', 'saa', 'system-design'],
+    minutes: 25,
+    checks: [
+      { id: 'cdn', label: 'شبكة توصيل محتوى للصور والصفحات', anyOf: ['cloudfront'], weight: 10 },
+      { id: 'images', label: 'تخزين صور المنتجات', anyOf: ['s3'], weight: 10 },
+      { id: 'lb', label: 'موازن حمل أمام الحوسبة', anyOf: ['elb'], weight: 15 },
+      { id: 'scale', label: 'حوسبة تتوسع تلقائياً', rule: 'scalable-compute', weight: 20 },
+      { id: 'db', label: 'قاعدة بيانات للطلبات', anyOf: ['rds', 'aurora', 'dynamodb'], weight: 15 },
+      { id: 'cache', label: 'طبقة تخزين مؤقت', anyOf: ['elasticache'], weight: 10 },
+      { id: 'private-db', label: 'القاعدة غير مكشوفة للإنترنت', rule: 'db-private', weight: 10 },
+      { id: 'monitor', label: 'مراقبة الأداء والأخطاء', anyOf: ['cloudwatch'], weight: 10 },
+    ],
+  },
+  {
+    id: 'serverless-images',
+    title: 'أنشئ نظام معالجة صور باستخدام Serverless',
+    scenario:
+      'تطبيق عقارات يرفع فيه الوكلاء آلاف صور العقارات يومياً. كل صورة تحتاج ثلاثة أحجام مصغّرة وعلامة مائية. الشركة لا تريد إدارة أي خادم، وتريد الدفع حسب الاستخدام فقط.',
+    requirements: ['استقبال الصور المرفوعة وتخزينها.', 'معالجة كل صورة تلقائياً بعد رفعها.', 'تحمّل رفع مئات الصور دفعة واحدة دون فقدان أي صورة.', 'حفظ بيانات الصور المعالجة للبحث لاحقاً.'],
+    constraints: ['ممنوع استخدام خوادم EC2.', 'يجب أن تكون المعالجة غير متزامنة.'],
+    objectives: ['بنية بدون خوادم بالكامل.', 'عدم فقدان أي صورة عند الذروة.', 'تكلفة تتناسب مع الاستخدام.'],
+    difficulty: 'beginner',
+    suggestedServices: ['s3', 'sqs', 'lambda', 'dynamodb', 'cloudwatch'],
+    tags: ['serverless', 'real-architectures'],
+    minutes: 15,
+    checks: [
+      { id: 'storage', label: 'تخزين الصور', anyOf: ['s3'], weight: 15 },
+      { id: 'compute', label: 'معالجة بدون خوادم', anyOf: ['lambda'], weight: 20 },
+      { id: 'queue', label: 'طابور بين الرفع والمعالجة', anyOf: ['sqs'], weight: 15 },
+      { id: 'flow', label: 'S3 متصل بمسار المعالجة', connected: [['s3'], ['sqs', 'lambda', 'eventbridge']], weight: 15 },
+      { id: 'meta', label: 'قاعدة لبيانات الصور', anyOf: ['dynamodb'], weight: 15 },
+      { id: 'no-ec2', label: 'بدون خوادم EC2', noneOf: ['ec2', 'lightsail'], weight: 10 },
+      { id: 'monitor', label: 'مراقبة الأخطاء', anyOf: ['cloudwatch'], weight: 10 },
+    ],
+  },
+  {
+    id: 'highly-available',
+    title: 'صمّم تطبيقاً عالي التوافر',
+    scenario:
+      'نظام حجوزات لعيادات طبية يجب أن يعمل على مدار الساعة. توقف النظام ساعة واحدة يعني إلغاء مئات المواعيد. المطلوب تصميم يستمر في العمل حتى لو تعطل خادم أو منطقة توافر كاملة.',
+    requirements: ['نقطة دخول موثوقة عبر DNS.', 'توزيع الطلبات على خوادم في أكثر من منطقة توافر.', 'قاعدة بيانات تتحول تلقائياً لنسخة احتياطية عند الفشل.', 'تخزين مؤقت للجلسات والقراءات المتكررة.', 'تنبيهات عند حدوث مشكلة.'],
+    constraints: ['لا نقطة فشل وحيدة في أي طبقة.', 'زمن التعافي يجب أن يكون دقائق لا ساعات.'],
+    objectives: ['تحمّل فشل منطقة توافر.', 'تحويل تلقائي لقاعدة البيانات.', 'اكتشاف الأعطال بسرعة.'],
+    difficulty: 'advanced',
+    suggestedServices: ['route53', 'cloudfront', 'elb', 'ec2', 'rds', 'elasticache', 'cloudwatch'],
+    tags: ['saa', 'sap', 'system-design'],
+    minutes: 30,
+    checks: [
+      { id: 'dns', label: 'DNS موثوق', anyOf: ['route53'], weight: 10 },
+      { id: 'lb', label: 'موازن حمل', anyOf: ['elb'], weight: 15 },
+      { id: 'multi-compute', label: 'حوسبة في أكثر من منطقة توافر', rule: 'multi-az-compute', weight: 20 },
+      { id: 'multi-db', label: 'قاعدة بيانات Multi-AZ', rule: 'multi-az-db', weight: 20 },
+      { id: 'cache', label: 'تخزين مؤقت', anyOf: ['elasticache'], weight: 10 },
+      { id: 'cdn', label: 'CloudFront في الواجهة', anyOf: ['cloudfront'], weight: 10 },
+      { id: 'monitor', label: 'مراقبة وتنبيهات', anyOf: ['cloudwatch'], weight: 15 },
+    ],
+  },
+  {
+    id: 'secure-three-tier',
+    title: 'أنشئ بنية آمنة لتطبيق بثلاث طبقات',
+    scenario:
+      'بنك رقمي صغير يطلق بوابة للعملاء. فريق الامتثال يشترط عزل قاعدة البيانات، وتشفير البيانات، وحماية التطبيق من هجمات الويب، وتسجيل كل العمليات للتدقيق، وعدم وجود كلمات مرور في الكود.',
+    requirements: ['شبكة خاصة معزولة للتطبيق.', 'قاعدة بيانات في شبكة فرعية خاصة ومشفرة.', 'جدار حماية لتطبيقات الويب.', 'إدارة آمنة لكلمات مرور القاعدة.', 'تسجيل العمليات وكشف التهديدات.'],
+    constraints: ['قاعدة البيانات غير قابلة للوصول من الإنترنت إطلاقاً.', 'كل البيانات المخزنة يجب أن تكون مشفرة.'],
+    objectives: ['تقليل سطح الهجوم.', 'تحقيق متطلبات التدقيق.', 'حماية بيانات العملاء.'],
+    difficulty: 'advanced',
+    suggestedServices: ['vpc', 'elb', 'waf', 'ec2', 'rds', 'secretsmanager', 'kms', 'cloudtrail', 'guardduty'],
+    tags: ['security', 'networking', 'saa', 'sap'],
+    minutes: 30,
+    checks: [
+      { id: 'vpc', label: 'شبكة VPC', rule: 'has-vpc', weight: 10 },
+      { id: 'private', label: 'شبكة فرعية خاصة', rule: 'private-subnet', weight: 10 },
+      { id: 'lb', label: 'موازن حمل في الواجهة', anyOf: ['elb'], weight: 10 },
+      { id: 'waf', label: 'جدار حماية WAF', anyOf: ['waf'], weight: 15 },
+      { id: 'db-private', label: 'القاعدة غير مكشوفة', rule: 'db-private', weight: 15 },
+      { id: 'db-encrypted', label: 'تشفير قاعدة البيانات', rule: 'db-encrypted', weight: 10 },
+      { id: 'secrets', label: 'إدارة الأسرار', anyOf: ['secretsmanager'], weight: 15 },
+      { id: 'audit', label: 'تدقيق وكشف تهديدات', anyOf: ['cloudtrail', 'guardduty', 'securityhub'], weight: 15 },
+    ],
+  },
+  {
+    id: 'event-driven-orders',
+    title: 'صمّم نظام معالجة الطلبات باستخدام Event-Driven Architecture',
+    scenario:
+      'منصة توصيل طعام تستقبل الطلبات من التطبيق. كل طلب يجب أن يصل إلى المطعم، وأن يُنشأ له سجل فوترة، وأن يُرسل إشعار للعميل. فشل خدمة الإشعارات يجب ألا يوقف وصول الطلب للمطعم.',
+    requirements: ['واجهة لاستقبال الطلبات.', 'نشر حدث الطلب لعدة خدمات مستقلة.', 'طوابير تحفظ الرسائل حتى تُعالج.', 'معالجة الرسائل الفاشلة دون فقدانها.', 'تخزين حالة الطلبات.'],
+    constraints: ['الخدمات لا تستدعي بعضها مباشرة.', 'يجب أن تتحمل الخدمات الأعطال بشكل مستقل.'],
+    objectives: ['ربط فضفاض بين الخدمات.', 'عدم فقدان أي طلب.', 'قابلية إضافة مستهلك جديد دون تعديل المنتج.'],
+    difficulty: 'intermediate',
+    suggestedServices: ['apigateway', 'lambda', 'eventbridge', 'sns', 'sqs', 'dynamodb', 'cloudwatch'],
+    tags: ['serverless', 'system-design', 'real-architectures'],
+    minutes: 25,
+    checks: [
+      { id: 'entry', label: 'واجهة لاستقبال الطلبات', anyOf: ['apigateway', 'elb'], weight: 10 },
+      { id: 'bus', label: 'ناقل أحداث أو نشر واشتراك', anyOf: ['eventbridge', 'sns'], weight: 20 },
+      { id: 'queue', label: 'طوابير للمستهلكين', anyOf: ['sqs'], weight: 15 },
+      { id: 'compute', label: 'مستهلكون لمعالجة الأحداث', anyOf: COMPUTE, weight: 15 },
+      { id: 'dlq', label: 'معالجة الرسائل الفاشلة (DLQ)', rule: 'dlq', weight: 15 },
+      { id: 'db', label: 'تخزين حالة الطلبات', anyOf: ['dynamodb', 'rds', 'aurora'], weight: 15 },
+      { id: 'monitor', label: 'مراقبة', anyOf: ['cloudwatch'], weight: 10 },
+    ],
+  },
+]
+
+export const challengeById: Record<string, Challenge> = Object.fromEntries(challenges.map((c) => [c.id, c]))

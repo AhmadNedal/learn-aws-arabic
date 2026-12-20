@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="ar" dir="rtl" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="سحابة" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#080B14" />
+    <script>
+      // تطبيق الوضع المحفوظ قبل رسم الصفحة لتجنب الوميض
+      document.documentElement.classList.add('js')
+      try {
+        var p = localStorage.getItem('sahaba:theme') || 'dark'
+        var t = p === 'system' ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : p
+        document.documentElement.dataset.theme = t
+        if (t === 'light') document.querySelector('meta[name="theme-color"]').setAttribute('content', '#F5F7FB')
+      } catch (e) {}
+    </script>
+    <script>
+      // Microsoft Clarity: يشتغل على النطاق الحقيقي فقط، مش على التطوير المحلي أو المعاينة
+      if (location.hostname === 'aws.ahmadnedal.me') {
+        ;(function (c, l, a, r, i, t, y) {
+          c[a] = c[a] || function () { (c[a].q = c[a].q || []).push(arguments) }
+          t = l.createElement(r); t.async = 1; t.src = 'https://www.clarity.ms/tag/' + i
+          y = l.getElementsByTagName(r)[0]; y.parentNode.insertBefore(t, y)
+        })(window, document, 'clarity', 'script', 'zvcrzremcc')
+      }
+    </script>
+    <!--seo:start-->
+    <title>سحابة: تعلّم AWS بالعربي وصمّم بنيتك السحابية</title>
+    <meta name="description" content="منصة عربية مجانية لتعلّم خدمات AWS وتصميم البنى السحابية بالسحب والإفلات." />
+    <meta name="robots" content="noindex, follow" />
+    <!--seo:end-->
+    <style>
+      /* النسخة الثابتة تظهر فقط بدون JavaScript، ويستبدلها التطبيق فور تحميله */
+      .js [data-prerender] { display: none }
+      [data-prerender] { max-width: 760px; margin: 0 auto; padding: 24px 20px 64px; font-family: 'IBM Plex Sans Arabic', system-ui, sans-serif; line-height: 1.8; color: #e6e9f2; background: #080b14 }
+      [data-prerender] a { color: #ff9900 }
+      [data-prerender] h1 { font-size: 1.9rem; margin: 16px 0 }
+      [data-prerender] h2 { font-size: 1.25rem; margin: 28px 0 8px }
+      [data-prerender] ul, [data-prerender] ol { padding-inline-start: 1.4em; list-style: revert }
+      [data-prerender] .nav, [data-prerender] .crumbs { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 6px 16px; font-size: .9rem }
+      [data-prerender] .crumbs li + li::before { content: '‹ '; opacity: .6 }
+      [data-prerender] .brand { font-size: 1.4rem; font-weight: 700; text-decoration: none }
+      [data-prerender] dt { font-weight: 700; margin-top: 12px }
+      [data-prerender] dd { margin: 0 }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
