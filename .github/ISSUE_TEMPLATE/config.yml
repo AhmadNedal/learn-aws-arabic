@@ -1,0 +1,9 @@
+# Issue chooser settings
+blank_issues_enabled: false
+contact_links:
+  - name: 🌐 الموقع
+    url: https://aws.ahmadnedal.me
+    about: جرّب المنصة مباشرة
+  - name: 📖 دليل المساهمة
+    url: https://github.com/AhmadNedal/learn-aws-arabic/blob/main/CONTRIBUTING.md
+    about: كيف تشغّل المشروع وتبعت أول Pull Request

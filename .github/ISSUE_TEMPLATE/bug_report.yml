@@ -1,0 +1,47 @@
+# Bug report form
+name: 🐞 خطأ بالموقع
+description: إشي مش شغّال، أو شكل خربان، أو رابط ما بيفتح
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: شكراً إنك بلّغت! كل ما كانت التفاصيل أوضح، كل ما صلّحناه أسرع.
+  - type: input
+    id: page
+    attributes:
+      label: الصفحة
+      description: رابط الصفحة اللي صار فيها الخطأ
+      placeholder: https://aws.ahmadnedal.me/builder
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: شو صار؟
+      description: احكيلنا شو عملت، وشو صار، وشو كنت متوقّع يصير
+      placeholder: |
+        1. فتحت صفحة المصمم
+        2. كبست على «التكلفة»
+        3. ما فتحت النافذة
+    validations:
+      required: true
+  - type: dropdown
+    id: device
+    attributes:
+      label: الجهاز
+      options:
+        - كمبيوتر
+        - جوال
+        - تابلت
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: المتصفح
+      placeholder: Chrome، Safari، Firefox…
+  - type: textarea
+    id: screenshot
+    attributes:
+      label: صورة للشاشة (اختياري)
+      description: اسحب الصورة لهون

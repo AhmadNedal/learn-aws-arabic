@@ -1,0 +1,42 @@
+# Content issue form: wrong info, typos, new questions or explanations
+name: 📚 تصحيح أو إضافة محتوى
+description: معلومة غلط، خطأ إملائي، سؤال امتحان جديد، أو شرح لخدمة ناقصة
+labels: ["content"]
+body:
+  - type: dropdown
+    id: kind
+    attributes:
+      label: نوع المساهمة
+      options:
+        - تصحيح معلومة غلط أو قديمة
+        - تصحيح خطأ إملائي أو صياغة
+        - سؤال امتحان جديد
+        - مصطلح جديد للقاموس
+        - شرح لخدمة ناقصة
+    validations:
+      required: true
+  - type: input
+    id: where
+    attributes:
+      label: وين؟
+      description: رابط الصفحة، أو اسم الخدمة، أو الامتحان
+      placeholder: https://aws.ahmadnedal.me/services/s3
+  - type: textarea
+    id: details
+    attributes:
+      label: التفاصيل
+      description: النص الحالي والنص المقترح، أو السؤال الجديد مع خياراته وإجابته وشرحها
+    validations:
+      required: true
+  - type: input
+    id: source
+    attributes:
+      label: المصدر (اختياري)
+      description: رابط من توثيق AWS الرسمي بيأكد المعلومة
+  - type: checkboxes
+    id: original
+    attributes:
+      label: تأكيد
+      options:
+        - label: المحتوى من كتابتي، ومش منسوخ من امتحان حقيقي أو موقع ثاني
+          required: true

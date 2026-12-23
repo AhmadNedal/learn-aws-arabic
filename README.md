@@ -77,3 +77,11 @@ public/aws-icons/          أيقونات AWS Architecture Icons الرسمية 
 - اسم المنصة ونصوص الواجهة في `src/localization/ar.ts`. لإضافة لغة أخرى لاحقاً، أنشئ ملفاً بالبنية نفسها.
 - التخزين حالياً في `localStorage` عبر `src/services/storageService.ts`، وهو مصمَّم ليُستبدل لاحقاً بخادم وقاعدة بيانات ونظام تسجيل دخول.
 - التقييم في المحلل تعليمي، وليس مراجعة رسمية من AWS Well-Architected.
+
+## المساهمة
+
+المشروع مفتوح المصدر، وكل مساهمة مرحّب فيها: تصحيح معلومة، أو سؤال امتحان جديد، أو شرح لخدمة، أو ميزة جديدة. ابدأ من [دليل المساهمة](CONTRIBUTING.md)، أو افتح [Issue](https://github.com/AhmadNedal/learn-aws-arabic/issues/new/choose).
+
+## الرخصة
+
+مرخّص تحت رخصة [MIT](LICENSE).

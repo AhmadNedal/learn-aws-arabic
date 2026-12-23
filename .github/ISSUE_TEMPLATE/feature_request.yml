@@ -1,0 +1,25 @@
+# Feature request form
+name: 💡 فكرة لميزة جديدة
+description: اقترح إشي بيخلي التعلّم أسهل أو أمتع
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: شو المشكلة أو الحاجة؟
+      description: شو الإشي اللي ناقص أو صعب هلأ؟
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: شو فكرتك؟
+      description: كيف بتتخيّل الميزة بتشتغل؟
+    validations:
+      required: true
+  - type: checkboxes
+    id: help
+    attributes:
+      label: المساهمة
+      options:
+        - label: بحب أشتغل على هاي الميزة بنفسي
