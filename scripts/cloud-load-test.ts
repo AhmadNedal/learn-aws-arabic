@@ -6,7 +6,20 @@
  * D1 is the node:sqlite adapter used by the tests. Nothing contacts real AWS or Cloudflare.
  *
  * Prerequisites:  MOTO_EC2_LOAD_DEFAULT_AMIS=false moto_server -p 5005
- * Usage:          node --experimental-strip-types scripts/cloud-load-test.ts [sizes...] [--fault=0.02] [--out=file.json]
+ * Usage:          node --expose-gc --experimental-strip-types scripts/cloud-load-test.ts [sizes...] [--fault=0.02] [--throttle=0.01] [--seed=1] [--scans=3]
+ *                   [--per-reservation=1] [--max-resources=N] [--out=file.json] [--dump-db=file.sqlite] [--seed-only] [--skip-seed]
+ *
+ * Faults are injected deterministically from --seed: --fault answers HTTP 503, --throttle answers HTTP 429 with a
+ * protocol-appropriate ThrottlingException body. Instances are launched --per-reservation at a time; 1 matches how
+ * DescribeInstances pages on AWS (moto pages by reservation, so larger values put more instances in one page).
+ *
+ * Memory is measured per step: the heap is collected before each step (when --expose-gc is given) and sampled every
+ * 5 ms while it runs, so the reported figure is the largest heap growth of a single step, which is what one Workflow
+ * step invocation must fit into. Synchronous stretches cannot be sampled mid-way, so a step's true peak can be higher;
+ * the hard-cap check (run with --max-old-space-size) is the conservative test.
+ *
+ * The proxy classifies every HTTP request it forwards (STS or service, operation, status), so its totals can be
+ * reconciled exactly against the application's own per-step accounting.
  *
  * Measurements are taken in Node.js, not in workerd: durations and memory are indicative of the work done per step,
  * not of Cloudflare CPU-time accounting.
@@ -26,37 +39,103 @@ const ACCOUNT = '123456789012'
 const args = process.argv.slice(2)
 const sizes = args.filter((a) => /^\d+$/.test(a)).map(Number)
 const fault = Number(args.find((a) => a.startsWith('--fault='))?.slice(8) ?? '0.02')
+const throttle = Number(args.find((a) => a.startsWith('--throttle='))?.slice(11) ?? '0.01')
+const perReservation = Math.max(1, Number(args.find((a) => a.startsWith('--per-reservation='))?.slice(18) ?? '1'))
+let seedState = Number(args.find((a) => a.startsWith('--seed='))?.slice(7) ?? '1') >>> 0
+/** mulberry32: a small deterministic PRNG, so fault injection is reproducible run to run. */
+function random() {
+  seedState = (seedState + 0x6d2b79f5) >>> 0
+  let t = seedState
+  t = Math.imul(t ^ (t >>> 15), t | 1)
+  t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+  return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+}
 const outFile = args.find((a) => a.startsWith('--out='))?.slice(6)
 const seedOnly = args.includes('--seed-only')
 const maxResources = args.find((a) => a.startsWith('--max-resources='))?.slice(16)
+const scanCount = Number(args.find((a) => a.startsWith('--scans='))?.slice(8) ?? '3')
+const gc = (globalThis as { gc?: () => void }).gc
+const dumpDb = args.find((a) => a.startsWith('--dump-db='))?.slice(10)
+const skipSeed = args.includes('--skip-seed')
 
 /* ------------------------------------------------------------------ fault-injecting proxy */
 
-const proxyStats = { requests: 0, injected: 0, bytesOut: 0 }
+const proxyStats = { requests: 0, injected: 0, throttled: 0, bytesOut: 0, sts: 0, service: 0, byStatus: {} as Record<string, number>, byOperation: {} as Record<string, number> }
+
+/** Operation name from the request: query-protocol Action, JSON-protocol X-Amz-Target, or REST method and path. */
+function operationOf(method: string, url: string, headers: Record<string, unknown>, body: string) {
+  const action = /(?:^|&)Action=([A-Za-z]+)/.exec(body)?.[1]
+  if (action) return action
+  const target = headers['x-amz-target']
+  if (typeof target === 'string') return target.split('.').pop() ?? target
+  return `${method} ${url.split('?')[0].replace(/\/[0-9a-z-]{8,}/gi, '/{id}')}`
+}
 
 function startProxy(): Promise<Server> {
   const server = createServer((req, res) => {
-    proxyStats.requests++
-    if (Math.random() < fault) {
-      proxyStats.injected++
-      req.resume()
-      res.writeHead(503, { 'content-type': 'text/plain' })
-      res.end('Service Unavailable (injected)')
-      return
-    }
-    const up = httpRequest(`${MOTO}${req.url}`, { method: req.method, headers: req.headers }, (r) => {
-      res.writeHead(r.statusCode ?? 502, r.headers)
-      r.on('data', (c: Buffer) => (proxyStats.bytesOut += c.length))
-      r.pipe(res)
+    const chunks: Buffer[] = []
+    req.on('data', (c: Buffer) => chunks.push(c))
+    req.on('end', () => {
+      const body = Buffer.concat(chunks)
+      const op = operationOf(req.method ?? 'GET', req.url ?? '/', req.headers, body.toString('utf8'))
+      const sts = op === 'AssumeRole' || op === 'GetCallerIdentity'
+      proxyStats.requests++
+      if (sts) proxyStats.sts++
+      else proxyStats.service++
+      proxyStats.byOperation[op] = (proxyStats.byOperation[op] ?? 0) + 1
+      const status = (code: number) => (proxyStats.byStatus[code] = (proxyStats.byStatus[code] ?? 0) + 1)
+      const roll = random()
+      if (roll < fault) {
+        proxyStats.injected++
+        status(503)
+        res.writeHead(503, { 'content-type': 'text/plain' })
+        res.end('Service Unavailable (injected)')
+        return
+      }
+      if (roll < fault + throttle) {
+        proxyStats.throttled++
+        status(429)
+        const text = body.toString('utf8')
+        const url = req.url ?? '/'
+        if (req.headers['x-amz-target'] || /^\/(restapis|v2\/|backup)/.test(url)) {
+          res.writeHead(429, { 'content-type': 'application/x-amz-json-1.1', 'x-amzn-errortype': 'ThrottlingException' })
+          res.end('{"__type":"ThrottlingException","message":"Rate exceeded (injected)"}')
+        } else if (/Version=2016-11-15/.test(text)) {
+          res.writeHead(429, { 'content-type': 'text/xml' })
+          res.end('<?xml version="1.0" encoding="UTF-8"?><Response><Errors><Error><Code>RequestLimitExceeded</Code><Message>Rate exceeded (injected)</Message></Error></Errors><RequestID>injected</RequestID></Response>')
+        } else if (text.includes('Action=')) {
+          res.writeHead(429, { 'content-type': 'text/xml' })
+          res.end('<ErrorResponse><Error><Type>Sender</Type><Code>Throttling</Code><Message>Rate exceeded (injected)</Message></Error><RequestId>injected</RequestId></ErrorResponse>')
+        } else {
+          res.writeHead(429, { 'content-type': 'application/xml' })
+          res.end('<?xml version="1.0" encoding="UTF-8"?><Error><Code>SlowDown</Code><Message>Rate exceeded (injected)</Message><RequestId>injected</RequestId></Error>')
+        }
+        return
+      }
+      const up = httpRequest(`${MOTO}${req.url}`, { method: req.method, headers: req.headers }, (r) => {
+        status(r.statusCode ?? 502)
+        res.writeHead(r.statusCode ?? 502, r.headers)
+        r.on('data', (c: Buffer) => (proxyStats.bytesOut += c.length))
+        r.pipe(res)
+      })
+      up.on('error', () => {
+        status(502)
+        res.writeHead(502)
+        res.end()
+      })
+      up.end(body)
     })
-    up.on('error', () => {
-      res.writeHead(502)
-      res.end()
-    })
-    req.pipe(up)
   })
   return new Promise((resolve) => server.listen(PROXY_PORT, '127.0.0.1', () => resolve(server)))
 }
+
+const snapshotProxy = () => ({ ...proxyStats, byStatus: { ...proxyStats.byStatus }, byOperation: { ...proxyStats.byOperation } })
+const diffCounts = (a: Record<string, number>, b: Record<string, number>) =>
+  Object.fromEntries(
+    Object.keys(a)
+      .map((k) => [k, a[k] - (b[k] ?? 0)])
+      .filter(([, v]) => (v as number) > 0),
+  )
 
 /* ------------------------------------------------------------------ seeding */
 
@@ -75,9 +154,10 @@ async function seed(n: number) {
   }
   const groups: string[] = []
   for (let i = 0; i < plan.groups; i++) groups.push((await ec2.send(new CreateSecurityGroupCommand({ GroupName: `g${i}`, Description: 'load', VpcId: vpc }))).GroupId!)
-  // A /27 subnet has 27 usable addresses, so instances are launched 20 at a time into successive subnets.
-  for (let i = 0, b = 0; i < plan.instances; i += 20, b++) {
-    const count = Math.min(20, plan.instances - i)
+  // A /27 subnet has 27 usable addresses, so instances go 20 per subnet; each RunInstances call is one reservation.
+  for (let i = 0; i < plan.instances; i += perReservation) {
+    const count = Math.min(perReservation, plan.instances - i)
+    const b = Math.floor(i / 20)
     await ec2.send(
       new RunInstancesCommand({
         ImageId: 'ami-12c6146b',
@@ -108,13 +188,41 @@ const failingOnce = (): StepRunner => {
   }
 }
 
-async function scanOnce(env: CloudEnv, connectionId: string, runner: StepRunner) {
+const inlineRunner = (): StepRunner => ({ do: (_n, fn) => fn() })
+
+/** Wraps a runner so each step's heap growth is measured from a collected baseline. */
+function measuringRunner(inner: StepRunner, out: { step: string; peakHeapDeltaMb: number }[]): StepRunner {
+  return {
+    async do(name, fn) {
+      gc?.()
+      const base = process.memoryUsage().heapUsed
+      let peak = base
+      const sample = () => (peak = Math.max(peak, process.memoryUsage().heapUsed))
+      const timer = setInterval(sample, 5)
+      try {
+        return await inner.do(name, async () => {
+          const r = await fn()
+          sample()
+          return r
+        })
+      } finally {
+        clearInterval(timer)
+        sample()
+        out.push({ step: name, peakHeapDeltaMb: Math.round(((peak - base) / 1048576) * 10) / 10 })
+      }
+    },
+  }
+}
+
+async function scanOnce(env: CloudEnv, connectionId: string, base: StepRunner) {
+  const stepMemory: { step: string; peakHeapDeltaMb: number }[] = []
+  const runner = measuringRunner(base, stepMemory)
   const id = crypto.randomUUID()
   await env.DB.prepare("INSERT INTO cloud_scans (id, connection_id, status, phase, regions, requested_by, created_at) VALUES (?, ?, 'queued', 'queued', '[\"us-east-1\"]', 'load', ?)")
     .bind(id, connectionId, Date.now())
     .run()
   resetSessions()
-  const before = { ...proxyStats }
+  const before = snapshotProxy()
   let peakHeap = process.memoryUsage().heapUsed
   let peakRss = process.memoryUsage().rss
   const sampler = setInterval(() => {
@@ -133,17 +241,36 @@ async function scanOnce(env: CloudEnv, connectionId: string, runner: StepRunner)
   const wallMs = Math.round(performance.now() - t0)
   clearInterval(sampler)
   const scan = await env.DB.prepare('SELECT status, error, resource_count, finding_count, collectors_done, collectors_total FROM cloud_scans WHERE id = ?').bind(id).first<Record<string, unknown>>()
-  const steps = (
-    await env.DB.prepare('SELECT step, duration_ms, aws_requests, d1_queries, max_param_bytes, result_bytes FROM cloud_step_metrics WHERE scan_id = ? ORDER BY duration_ms DESC')
-      .bind(id)
-      .all<Record<string, number | string>>()
-  ).results
+  const steps = (await env.DB.prepare('SELECT * FROM cloud_step_metrics WHERE scan_id = ? ORDER BY duration_ms DESC').bind(id).all<Record<string, number | string>>()).results
+  const after = snapshotProxy()
   const stages = (await env.DB.prepare('SELECT status, COUNT(*) AS n FROM cloud_scan_stages WHERE scan_id = ? GROUP BY status').bind(id).all<{ status: string; n: number }>()).results
   const snap = await env.DB.prepare('SELECT MAX(LENGTH(data)) AS max_bytes, SUM(LENGTH(data)) AS total_bytes FROM cloud_snapshots WHERE scan_id = ?').bind(id).first<{ max_bytes: number; total_bytes: number }>()
   const dup = await env.DB.prepare(
     'SELECT (SELECT COUNT(*) FROM (SELECT 1 FROM cloud_changes GROUP BY connection_id, scan_id, uid, change_kind HAVING COUNT(*) > 1)) + (SELECT COUNT(*) FROM (SELECT 1 FROM cloud_snapshots GROUP BY connection_id, scan_id, kind HAVING COUNT(*) > 1)) AS n',
   ).first<{ n: number }>()
-  const sum = (k: string) => steps.reduce((a, s) => a + Number(s[k]), 0)
+  const sum = (k: string) => steps.reduce((a, s) => a + Number(s[k] ?? 0), 0)
+  const sumOrNull = (k: string) => (steps.some((s) => s[k] !== null && s[k] !== undefined) ? sum(k) : null)
+  const has = (k: string) => steps.length > 0 && k in steps[0]
+  const accounting = has('total_http_attempts')
+    ? {
+        logicalOperations: sum('operations'),
+        paginatedOperations: sum('paginated_operations'),
+        stsOperations: sum('sts_operations'),
+        httpAttemptsLastExecution: sum('http_attempts'),
+        httpAttemptsAllExecutions: sum('total_http_attempts'),
+        stsHttpAllExecutions: sum('total_sts_attempts'),
+        retries: sum('retries'),
+        throttled: sum('throttled'),
+        serverErrors: sum('server_errors'),
+        clientErrors: sum('client_errors'),
+        networkErrors: sum('network_errors'),
+        cancelledRequests: sum('cancelled_requests'),
+        stepExecutions: sum('executions'),
+        d1RowsRead: sumOrNull('rows_read'),
+        d1RowsWritten: sumOrNull('rows_written'),
+      }
+    : null
+  const proxySeen = after.requests - before.requests
   return {
     scanId: id,
     status: scan?.status,
@@ -154,9 +281,16 @@ async function scanOnce(env: CloudEnv, connectionId: string, runner: StepRunner)
     stageStatus: Object.fromEntries(stages.map((s) => [s.status, s.n])),
     wallMs,
     awsRequestsCounted: sum('aws_requests'),
-    httpRequestsSeenByProxy: proxyStats.requests - before.requests,
-    injectedFaults: proxyStats.injected - before.injected,
-    responseBytes: proxyStats.bytesOut - before.bytesOut,
+    httpRequestsSeenByProxy: proxySeen,
+    proxyStsRequests: after.sts - before.sts,
+    proxyServiceRequests: after.service - before.service,
+    proxyByStatus: diffCounts(after.byStatus, before.byStatus),
+    proxyByOperation: diffCounts(after.byOperation, before.byOperation),
+    accounting,
+    accountingReconciles: accounting ? accounting.httpAttemptsAllExecutions === proxySeen : null,
+    injectedFaults: after.injected - before.injected,
+    injectedThrottles: after.throttled - before.throttled,
+    responseBytes: after.bytesOut - before.bytesOut,
     d1Queries: sum('d1_queries'),
     maxStepMs: Math.max(...steps.map((s) => Number(s.duration_ms))),
     maxStepAwsRequests: Math.max(...steps.map((s) => Number(s.aws_requests))),
@@ -165,16 +299,22 @@ async function scanOnce(env: CloudEnv, connectionId: string, runner: StepRunner)
     maxStepResultBytes: Math.max(...steps.map((s) => Number(s.result_bytes))),
     maxSnapshotBytes: snap?.max_bytes ?? 0,
     peakHeapDeltaMb: Math.round(((peakHeap - heapStart) / 1048576) * 10) / 10,
+    maxStepHeapDeltaMb: Math.max(...stepMemory.map((s) => s.peakHeapDeltaMb)),
+    heaviestSteps: [...stepMemory].sort((a, b) => b.peakHeapDeltaMb - a.peakHeapDeltaMb).slice(0, 5),
     peakRssMb: Math.round((peakRss / 1048576) * 10) / 10,
     duplicates: dup?.n ?? 0,
-    slowestSteps: steps.slice(0, 5),
+    slowestSteps: steps.slice(0, 5).map((s) => ({ step: s.step, duration_ms: s.duration_ms, aws_requests: s.aws_requests, d1_queries: s.d1_queries })),
   }
 }
 
 async function runSize(n: number) {
-  await resetMoto()
   const seedStart = performance.now()
-  const plan = await seed(n)
+  // --skip-seed reuses an emulator seeded earlier with --seed-only, so several runs (for example heap caps) share one seed.
+  let plan: Awaited<ReturnType<typeof seed>> | 'reused' = 'reused'
+  if (!skipSeed) {
+    await resetMoto()
+    plan = await seed(n)
+  }
   const seedMs = Math.round(performance.now() - seedStart)
   const db = createTestD1()
   await applySchema(db)
@@ -195,9 +335,12 @@ async function runSize(n: number) {
     CLOUD_MAX_RESOURCES: maxResources,
   }
   resetCredentialCache()
-  const inline: StepRunner = { do: (_n, fn) => fn() }
-  const first = await scanOnce(env, 'c1', inline)
-  const second = await scanOnce(env, 'c1', inline)
+  const first = await scanOnce(env, 'c1', inlineRunner())
+  // Saves the database after the first scan, for offline profiling of the analysis step.
+  if (dumpDb) db.raw.exec(`VACUUM INTO '${dumpDb.replace(/'/g, '')}'`)
+  if (scanCount < 2) return { size: n, seeded: plan, seedMs, firstScan: first }
+  const second = await scanOnce(env, 'c1', inlineRunner())
+  if (scanCount < 3) return { size: n, seeded: plan, seedMs, firstScan: first, steadyStateScan: second }
   const recovery = await scanOnce(env, 'c1', failingOnce())
   return { size: n, seeded: plan, seedMs, firstScan: first, steadyStateScan: second, retriedStepsScan: recovery }
 }
@@ -219,6 +362,15 @@ for (const n of sizes.length ? sizes : [100, 1000, 5000]) {
 }
 proxy.close()
 console.log = quiet
-const report = { generatedAt: new Date().toISOString(), node: process.version, faultRate: fault, results }
+const report = {
+  generatedAt: new Date().toISOString(),
+  node: process.version,
+  faultRate: fault,
+  throttleRate: throttle,
+  perReservation,
+  gcExposed: Boolean(gc),
+  maxOldSpaceMb: process.execArgv.find((a) => a.startsWith('--max-old-space-size'))?.split('=')[1] ?? null,
+  results,
+}
 if (outFile) writeFileSync(outFile, `${JSON.stringify(report, null, 2)}\n`)
 console.log(JSON.stringify(report, null, 2))

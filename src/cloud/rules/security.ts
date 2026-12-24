@@ -152,7 +152,7 @@ export const securityRules: Rule[] = [
     evaluate(i, ctx) {
       if (!bool(i, 'hasPublicIp') || str(i, 'state') !== 'running') return pass()
       const exposed = list(i, 'securityGroupIds').some((g) => {
-        const sg = ctx.byType('ec2.security_group').find((s) => s.nativeId === g)
+        const sg = typeof g === 'string' ? ctx.byNativeId('ec2.security_group', g) : undefined
         return sg ? worldOpenPorts(sg, [22, 3389, ...DB_PORTS]).length > 0 || worldOpenPorts(sg, 'all').length > 0 : false
       })
       return exposed ? fail([ev('hasPublicIp', true, false), ev('securityGroupIds', list(i, 'securityGroupIds'))]) : review([ev('hasPublicIp', true)])

@@ -18,6 +18,9 @@ import {
 import { ALL_RULES } from './rules/index.ts'
 import type { Rule, RuleContext, RuleResult, WaPillar } from './rules/types.ts'
 
+export const RULE_BY_ID = new Map(ALL_RULES.map((r) => [r.id, r]))
+export const CATEGORIES_LIST: readonly Category[] = CATEGORIES
+
 export interface EngineInput {
   accountId: string
   profiles: PermissionProfile[]
@@ -72,6 +75,10 @@ export function buildContext(input: EngineInput): RuleContext {
   }
   const metrics = new Map<string, MetricSummary>()
   for (const m of input.metrics) metrics.set(`${m.uid}|${m.metric}`, m)
+  // Lazy indexes replace linear scans in cross-resource rules; each keeps the first match in byType order.
+  const nativeIndex = new Map<string, Map<string, CloudResource>>()
+  const fieldIndex = new Map<string, Map<unknown, CloudResource[]>>()
+  const memo = new Map<string, unknown>()
   return {
     accountId: input.accountId,
     profiles: input.profiles,
@@ -83,6 +90,35 @@ export function buildContext(input: EngineInput): RuleContext {
     costs: input.costs,
     byType: (t) => byType.get(t) ?? [],
     byUid: (u) => byUid.get(u),
+    byNativeId(t, id) {
+      let m = nativeIndex.get(t)
+      if (!m) {
+        m = new Map()
+        for (const r of byType.get(t) ?? []) if (!m.has(r.nativeId)) m.set(r.nativeId, r)
+        nativeIndex.set(t, m)
+      }
+      return m.get(id)
+    },
+    where(t, key, value) {
+      const k = `${t}\u0000${key}`
+      let m = fieldIndex.get(k)
+      if (!m) {
+        m = new Map()
+        for (const r of byType.get(t) ?? []) {
+          const v = r.config[key]
+          if (v === null || typeof v === 'object') continue
+          const l = m.get(v)
+          if (l) l.push(r)
+          else m.set(v, [r])
+        }
+        fieldIndex.set(k, m)
+      }
+      return value === null || typeof value === 'object' ? (byType.get(t) ?? []).filter((r) => r.config[key] === value) : (m.get(value) ?? [])
+    },
+    memo<T>(key: string, build: () => T): T {
+      if (!memo.has(key)) memo.set(key, build())
+      return memo.get(key) as T
+    },
     edgesFrom: (u, kind) => (from.get(u) ?? []).filter((e) => !kind || e.kind === kind),
     edgesTo: (u, kind) => (to.get(u) ?? []).filter((e) => !kind || e.kind === kind),
     metric: (u, m) => metrics.get(`${u}|${m}`),
@@ -92,7 +128,7 @@ export function buildContext(input: EngineInput): RuleContext {
   }
 }
 
-function precondition(rule: Rule, ctx: RuleContext): RuleStatus | null {
+export function precondition(rule: Rule, ctx: RuleContext): RuleStatus | null {
   for (const req of rule.requires ?? []) {
     if (req === 'metrics' && !ctx.metricsCollected) return 'insufficient_data'
     if (req === 'costs' && !ctx.costsCollected) return 'insufficient_data'
@@ -111,42 +147,59 @@ export interface EngineOutput {
   stats: RuleStat[]
 }
 
-export function runRules(input: EngineInput, rules: Rule[] = ALL_RULES): EngineOutput {
-  const ctx = buildContext(input)
-  const results: RuleResult[] = []
-  const stats: RuleStat[] = []
-  const account = accountResource(input.accountId)
+/** Evaluates one rule on one resource, exactly as the engine does (precondition first, a throwing rule is insufficient_data). */
+export function evaluateOne(rule: Rule, r: CloudResource, ctx: RuleContext, pre: RuleStatus | null = precondition(rule, ctx)): RuleResult {
+  let outcome
+  if (pre) outcome = { status: pre }
+  else {
+    try {
+      outcome = rule.evaluate(r, ctx)
+    } catch {
+      outcome = { status: 'insufficient_data' as RuleStatus }
+    }
+  }
+  return {
+    ruleId: rule.id,
+    ruleVersion: rule.version,
+    resourceUid: r.uid,
+    status: outcome.status,
+    category: rule.category,
+    severity: rule.severity,
+    confidence: ('confidence' in outcome && outcome.confidence) || rule.confidence,
+    evidence: ('evidence' in outcome && outcome.evidence) || [],
+    impact: ('impact' in outcome && outcome.impact) || null,
+  }
+}
+
+/** Whether a rule produces a result for this resource (its type is a target), the condition for a result to exist. */
+export function ruleTargets(rule: Rule, r: CloudResource) {
+  return rule.resourceTypes.includes(r.type)
+}
+
+/**
+ * Streaming evaluation: yields every result one at a time, in rule order then target order, and fills `stats`.
+ * Callers that only aggregate never hold the full result list (rules x resources) in memory.
+ */
+export function* iterateRules(ctx: RuleContext, stats: RuleStat[], rules: Rule[] = ALL_RULES): Generator<RuleResult> {
+  const account = accountResource(ctx.accountId)
   for (const rule of rules) {
     const counts = Object.fromEntries(RULE_STATUSES.map((s) => [s, 0])) as Record<RuleStatus, number>
     const targets = rule.resourceTypes.flatMap((t) => (t === ACCOUNT_TYPE ? [account] : ctx.byType(t)))
     const pre = precondition(rule, ctx)
     for (const r of targets) {
-      let outcome
-      if (pre) outcome = { status: pre }
-      else {
-        try {
-          outcome = rule.evaluate(r, ctx)
-        } catch {
-          outcome = { status: 'insufficient_data' as RuleStatus }
-        }
-      }
-      counts[outcome.status]++
-      results.push({
-        ruleId: rule.id,
-        ruleVersion: rule.version,
-        resourceUid: r.uid,
-        status: outcome.status,
-        category: rule.category,
-        severity: rule.severity,
-        confidence: ('confidence' in outcome && outcome.confidence) || rule.confidence,
-        evidence: ('evidence' in outcome && outcome.evidence) || [],
-        impact: ('impact' in outcome && outcome.impact) || null,
-      })
+      const result = evaluateOne(rule, r, ctx, pre)
+      counts[result.status]++
+      yield result
     }
     // A rule with a missing profile is reported once, even when no resource of its type was collected.
     if (pre === 'unsupported' && !targets.length) counts.unsupported++
     stats.push({ ruleId: rule.id, counts })
   }
+}
+
+export function runRules(input: EngineInput, rules: Rule[] = ALL_RULES): EngineOutput {
+  const stats: RuleStat[] = []
+  const results = [...iterateRules(buildContext(input), stats, rules)]
   return { results, stats }
 }
 
@@ -173,23 +226,35 @@ export interface SavingsSummary {
  * Low-confidence estimates are reported separately as potential savings.
  * When actual monthly spend per service is known, the service total is capped at that spend.
  */
-export function aggregateSavings(
-  findings: { impact: SavingsEstimate | null; category: Category; resourceUid: string; confidence?: 'high' | 'medium' | 'low' }[],
-  monthlySpendByService?: Record<string, number>,
-): SavingsSummary {
-  const best = new Map<string, { saving: number; category: Category; service: string; low: boolean }>()
-  let overlapping = 0
-  for (const f of findings) {
-    if (!f.impact) continue
+type SavingsInput = { impact: SavingsEstimate | null; category: Category; resourceUid: string; confidence?: 'high' | 'medium' | 'low' }
+
+/** Incremental form of aggregateSavings: memory grows with distinct cost components, not with findings. */
+export class SavingsAccumulator {
+  private best = new Map<string, { saving: number; category: Category; service: string; low: boolean }>()
+  private overlapping = 0
+  add(f: SavingsInput) {
+    if (!f.impact) return
     const saving = Math.max(0, f.impact.currentMonthlyUsd - f.impact.proposedMonthlyUsd)
-    if (saving <= 0) continue
+    if (saving <= 0) return
     const service = f.resourceUid.split(':')[2]?.split('.')[0] ?? 'other'
     const low = f.confidence === 'low'
-    const prev = best.get(f.impact.costComponent)
-    if (prev) overlapping++
+    const prev = this.best.get(f.impact.costComponent)
+    if (prev) this.overlapping++
     // A confident estimate always wins over a low-confidence one for the same component.
-    if (!prev || (prev.low && !low) || (prev.low === low && saving > prev.saving)) best.set(f.impact.costComponent, { saving, category: f.category, service, low })
+    if (!prev || (prev.low && !low) || (prev.low === low && saving > prev.saving)) this.best.set(f.impact.costComponent, { saving, category: f.category, service, low })
   }
+  result(monthlySpendByService?: Record<string, number>): SavingsSummary {
+    return summarizeSavings(this.best, this.overlapping, monthlySpendByService)
+  }
+}
+
+export function aggregateSavings(findings: SavingsInput[], monthlySpendByService?: Record<string, number>): SavingsSummary {
+  const acc = new SavingsAccumulator()
+  for (const f of findings) acc.add(f)
+  return acc.result(monthlySpendByService)
+}
+
+function summarizeSavings(best: Map<string, { saving: number; category: Category; service: string; low: boolean }>, overlapping: number, monthlySpendByService?: Record<string, number>): SavingsSummary {
   const byCategory: Partial<Record<Category, number>> = {}
   const byService: Record<string, number> = {}
   let potential = 0
@@ -234,16 +299,20 @@ export interface CategoryScore {
 export const SCORE_METHOD =
   'Each check (rule) contributes its severity weight once: score = 100 x (1 - sum(weight x failure ratio) / sum(weight)), where the failure ratio of a check is (failed + half of needs-review resources) / evaluated resources. Weights: critical 10, high 6, medium 3, low 1, informational 0. A check with many resources therefore cannot outweigh the others. Checks without data or permission are excluded and reported separately.'
 
-export function scoreResults(results: RuleResult[], filter: (r: RuleResult) => boolean = () => true): CategoryScore {
-  const s: CategoryScore = { score: null, evaluated: 0, passed: 0, failed: 0, needsReview: 0, insufficientData: 0, unsupported: 0, bySeverity: { critical: 0, high: 0, medium: 0, low: 0, informational: 0 } }
-  const perRule = new Map<string, { weight: number; evaluated: number; lost: number }>()
-  for (const r of results.filter(filter)) {
+type ScoreInput = Pick<RuleResult, 'ruleId' | 'status' | 'severity'>
+
+/** Incremental form of scoreResults: memory grows with the number of rules, not with results. */
+export class ScoreAccumulator {
+  private s: CategoryScore = { score: null, evaluated: 0, passed: 0, failed: 0, needsReview: 0, insufficientData: 0, unsupported: 0, bySeverity: { critical: 0, high: 0, medium: 0, low: 0, informational: 0 } }
+  private perRule = new Map<string, { weight: number; evaluated: number; lost: number }>()
+  add(r: ScoreInput) {
+    const s = this.s
     if (r.status === 'insufficient_data') s.insufficientData++
     else if (r.status === 'unsupported') s.unsupported++
-    else if (r.status === 'not_applicable') continue
+    else if (r.status === 'not_applicable') return
     else {
       s.evaluated++
-      const e = perRule.get(r.ruleId) ?? { weight: SEVERITY_WEIGHT[r.severity], evaluated: 0, lost: 0 }
+      const e = this.perRule.get(r.ruleId) ?? { weight: SEVERITY_WEIGHT[r.severity], evaluated: 0, lost: 0 }
       e.evaluated++
       if (r.status === 'passed') s.passed++
       if (r.status === 'failed') {
@@ -256,21 +325,28 @@ export function scoreResults(results: RuleResult[], filter: (r: RuleResult) => b
         e.lost += 0.5
         s.bySeverity[r.severity]++
       }
-      perRule.set(r.ruleId, e)
+      this.perRule.set(r.ruleId, e)
     }
   }
-  let total = 0
-  let lost = 0
-  for (const e of perRule.values()) {
-    total += e.weight
-    lost += e.weight * (e.lost / e.evaluated)
+  result(): CategoryScore {
+    let total = 0
+    let lost = 0
+    for (const e of this.perRule.values()) {
+      total += e.weight
+      lost += e.weight * (e.lost / e.evaluated)
+    }
+    return { ...this.s, bySeverity: { ...this.s.bySeverity }, score: total > 0 ? Math.round(100 * (1 - lost / total)) : null }
   }
-  s.score = total > 0 ? Math.round(100 * (1 - lost / total)) : null
-  return s
 }
 
-export function categoryScores(results: RuleResult[]): Record<Category, CategoryScore> {
-  return Object.fromEntries(CATEGORIES.map((c) => [c, scoreResults(results, (r) => r.category === c)])) as Record<Category, CategoryScore>
+export function scoreResults(results: ScoreInput[], filter: (r: ScoreInput) => boolean = () => true): CategoryScore {
+  const acc = new ScoreAccumulator()
+  for (const r of results) if (filter(r)) acc.add(r)
+  return acc.result()
+}
+
+export function categoryScores(results: (ScoreInput & Pick<RuleResult, 'category'>)[]): Record<Category, CategoryScore> {
+  return Object.fromEntries(CATEGORIES.map((c) => [c, scoreResults(results.filter((r) => r.category === c))])) as Record<Category, CategoryScore>
 }
 
 export function grade(score: number | null): 'A' | 'B' | 'C' | 'D' | 'F' | null {
@@ -287,6 +363,6 @@ export function pillarOf(ruleId: string): WaPillar {
 }
 
 /** Rules that produced at least one real verdict (passed, failed or needs review). */
-export function rulesEvaluated(results: RuleResult[]): number {
+export function rulesEvaluated(results: Pick<RuleResult, 'ruleId' | 'status'>[]): number {
   return new Set(results.filter((r) => r.status === 'passed' || r.status === 'failed' || r.status === 'needs_review').map((r) => r.ruleId)).size
 }

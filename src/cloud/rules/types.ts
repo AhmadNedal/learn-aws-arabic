@@ -17,6 +17,12 @@ export interface RuleContext {
   costs: CostDay[]
   byType(type: string): CloudResource[]
   byUid(uid: string): CloudResource | undefined
+  /** First resource of a type with this native ID (indexed lazily; same result as byType(type).find(...)). */
+  byNativeId(type: string, nativeId: string): CloudResource | undefined
+  /** Resources of a type whose config[key] strictly equals value, in byType order (indexed lazily). */
+  where(type: string, key: string, value: JsonValue): CloudResource[]
+  /** Caches a value derived from the whole context, such as a set built from one resource type. */
+  memo<T>(key: string, build: () => T): T
   edgesFrom(uid: string, kind?: string): CloudRelationship[]
   edgesTo(uid: string, kind?: string): CloudRelationship[]
   metric(uid: string, metric: string): MetricSummary | undefined

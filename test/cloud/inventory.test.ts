@@ -10,7 +10,7 @@ async function seedConnection(db: Awaited<ReturnType<typeof migratedDb>>) {
     )
     .bind(ACCOUNT)
     .run()
-  for (const s of ['s1', 's2']) await db.prepare("INSERT INTO cloud_scans (id, connection_id, status, phase, requested_by, created_at) VALUES (?, 'c1', 'running', 'collecting', 'user-a', 0)").bind(s).run()
+  for (const s of ['s1', 's2']) await db.prepare("INSERT INTO cloud_scans (id, connection_id, status, phase, requested_by, created_at) VALUES (?, 'c1', 'succeeded', 'done', 'user-a', 0)").bind(s).run()
 }
 
 describe('migrations', () => {

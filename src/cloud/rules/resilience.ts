@@ -7,9 +7,12 @@ import { bool, ev, fail, isProdLike, list, na, noData, num, pass, review, type R
 function protectedArns(ctx: RuleContext): Set<string> | null {
   // Coverage can only be judged from a complete list of protected resources.
   if (!ctx.completeTypes.has('backup.protection')) return null
-  const set = new Set<string>()
-  for (const p of ctx.byType('backup.protection')) for (const a of list(p, 'resourceArns')) set.add(String(a))
-  return set
+  // Built once per analysis, not once per evaluated resource.
+  return ctx.memo('backup.protectedArns', () => {
+    const set = new Set<string>()
+    for (const p of ctx.byType('backup.protection')) for (const a of list(p, 'resourceArns')) set.add(String(a))
+    return set
+  })
 }
 
 function backupCoverage(id: string, types: string[], arnOf: (r: CloudResource, ctx: RuleContext) => string | null): Rule {
@@ -161,8 +164,8 @@ export const reliabilityRules: Rule[] = [
     resourceTypes: ['ec2.vpc'],
     docs: 'https://docs.aws.amazon.com/vpc/latest/userguide/nat-gateway-scenarios.html',
     evaluate(v, ctx) {
-      const subnets = ctx.byType('ec2.subnet').filter((s) => str(s, 'vpcId') === v.nativeId)
-      const nats = ctx.byType('ec2.nat_gateway').filter((n) => str(n, 'vpcId') === v.nativeId && str(n, 'state') === 'available')
+      const subnets = ctx.where('ec2.subnet', 'vpcId', v.nativeId)
+      const nats = ctx.where('ec2.nat_gateway', 'vpcId', v.nativeId).filter((n) => str(n, 'state') === 'available')
       if (!nats.length) return na()
       const privateAzs = new Set(subnets.filter((s) => !bool(s, 'isPublic')).map((s) => str(s, 'availabilityZone')))
       const natAzs = new Set(nats.map((n) => str(subnets.find((s) => s.nativeId === str(n, 'subnetId')) ?? n, 'availabilityZone')))
@@ -194,7 +197,7 @@ export const reliabilityRules: Rule[] = [
       if (str(q, 'deadLetterTargetArn')) return pass()
       // A queue that is itself a dead-letter queue does not need one; that can only be known from a complete queue list.
       if (!ctx.completeTypes.has('sqs.queue')) return noData()
-      const isDlq = ctx.byType('sqs.queue').some((o) => o.config.deadLetterTargetArn === q.arn)
+      const isDlq = ctx.where('sqs.queue', 'deadLetterTargetArn', q.arn).length > 0
       return isDlq ? na() : fail([ev('deadLetterTargetArn', null, 'dead-letter queue')])
     },
   },
@@ -620,7 +623,7 @@ export const operationsRules: Rule[] = [
     docs: 'https://docs.aws.amazon.com/vpc/latest/userguide/default-vpc.html',
     evaluate(v, ctx) {
       if (!bool(v, 'isDefault')) return na()
-      const used = ctx.byType('ec2.instance').some((i) => str(i, 'vpcId') === v.nativeId && str(i, 'state') !== 'terminated') || ctx.byType('rds.instance').some((d) => str(d, 'vpcId') === v.nativeId)
+      const used = ctx.where('ec2.instance', 'vpcId', v.nativeId).some((i) => str(i, 'state') !== 'terminated') || ctx.where('rds.instance', 'vpcId', v.nativeId).length > 0
       return used ? review([ev('isDefault', true), ev('workloadsInDefaultVpc', true, false)]) : pass()
     },
   },

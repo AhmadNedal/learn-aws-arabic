@@ -16,7 +16,7 @@ import {
 import { DescribeClusterCommand as DescribeEksClusterCommand, EKSClient, ListClustersCommand as ListEksClustersCommand, ListNodegroupsCommand, DescribeNodegroupCommand } from '@aws-sdk/client-eks'
 import { GetFunctionConcurrencyCommand, LambdaClient, ListEventSourceMappingsCommand, ListFunctionsCommand } from '@aws-sdk/client-lambda'
 import { resourceUid } from '../../../src/cloud/model.ts'
-import { type Collector, capped, clean, collectPages, emptyOutput, forEachLimited, iso, makeResource, nameTag, rel, tagsFromList, tagsFromMap, uidFromArn } from './common.ts'
+import { type Collector, capped, clean, collectPages, emptyOutput, forEachLimited, forEachPage, iso, makeResource, nameTag, rel, tagsFromList, tagsFromMap, uidFromArn } from './common.ts'
 
 export const ec2Collector: Collector = {
   id: 'ec2-compute',
@@ -30,102 +30,116 @@ export const ec2Collector: Collector = {
     const ec2 = ctx.client(EC2Client)
     const uid = (type: string, id: string) => resourceUid(ctx.accountId, ctx.region, type, id)
 
-    const reservations = await collectPages(async (NextToken) => {
-      const r = await ec2.send(new DescribeInstancesCommand({ NextToken, MaxResults: 1000 }))
-      return { items: r.Reservations, next: r.NextToken }
-    })
-    for (const res of reservations.items) {
-      for (const i of res.Instances ?? []) {
-        if (i.State?.Name === 'terminated') continue
-        const tags = tagsFromList(i.Tags)
-        const me = uid('ec2.instance', i.InstanceId!)
-        const sgIds = (i.SecurityGroups ?? []).map((g) => g.GroupId ?? '').filter(Boolean)
-        out.resources.push(
-          makeResource(ctx, {
-            type: 'ec2.instance',
-            nativeId: i.InstanceId!,
-            name: nameTag(tags),
-            tags,
-            sourceApi: 'ec2:DescribeInstances',
-            config: {
-              instanceType: i.InstanceType ?? null,
-              state: i.State?.Name ?? null,
-              availabilityZone: i.Placement?.AvailabilityZone ?? null,
-              tenancy: i.Placement?.Tenancy ?? null,
-              vpcId: i.VpcId ?? null,
-              subnetId: i.SubnetId ?? null,
-              securityGroupIds: sgIds,
-              hasPublicIp: Boolean(i.PublicIpAddress),
-              iamInstanceProfile: i.IamInstanceProfile?.Arn ?? null,
-              imdsHttpTokens: i.MetadataOptions?.HttpTokens ?? null,
-              imdsEndpoint: i.MetadataOptions?.HttpEndpoint ?? null,
-              monitoring: i.Monitoring?.State ?? null,
-              platform: i.PlatformDetails ?? null,
-              architecture: i.Architecture ?? null,
-              lifecycle: i.InstanceLifecycle ?? 'on-demand',
-              ebsOptimized: Boolean(i.EbsOptimized),
-              launchTime: iso(i.LaunchTime),
-              volumeIds: (i.BlockDeviceMappings ?? []).map((b) => b.Ebs?.VolumeId ?? '').filter(Boolean),
-              autoScalingGroup: tags['aws:autoscaling:groupName'] ?? null,
-            },
-          }),
-        )
-        if (i.SubnetId) out.relationships.push(rel(uid('ec2.subnet', i.SubnetId), me, 'contains', 'Instance.SubnetId'))
-        for (const g of sgIds) out.relationships.push(rel(me, uid('ec2.security_group', g), 'protected_by', 'Instance.SecurityGroups'))
-      }
-    }
+    // Each page is normalized as it arrives, so at most one page of SDK objects is held (about 5 KB per instance).
+    const reservations = await forEachPage(
+      async (NextToken) => {
+        const r = await ec2.send(new DescribeInstancesCommand({ NextToken, MaxResults: 1000 }))
+        return { items: r.Reservations, next: r.NextToken }
+      },
+      (page) => {
+        for (const res of page) {
+          for (const i of res.Instances ?? []) {
+            if (i.State?.Name === 'terminated') continue
+            const tags = tagsFromList(i.Tags)
+            const me = uid('ec2.instance', i.InstanceId!)
+            const sgIds = (i.SecurityGroups ?? []).map((g) => g.GroupId ?? '').filter(Boolean)
+            out.resources.push(
+              makeResource(ctx, {
+                type: 'ec2.instance',
+                nativeId: i.InstanceId!,
+                name: nameTag(tags),
+                tags,
+                sourceApi: 'ec2:DescribeInstances',
+                config: {
+                  instanceType: i.InstanceType ?? null,
+                  state: i.State?.Name ?? null,
+                  availabilityZone: i.Placement?.AvailabilityZone ?? null,
+                  tenancy: i.Placement?.Tenancy ?? null,
+                  vpcId: i.VpcId ?? null,
+                  subnetId: i.SubnetId ?? null,
+                  securityGroupIds: sgIds,
+                  hasPublicIp: Boolean(i.PublicIpAddress),
+                  iamInstanceProfile: i.IamInstanceProfile?.Arn ?? null,
+                  imdsHttpTokens: i.MetadataOptions?.HttpTokens ?? null,
+                  imdsEndpoint: i.MetadataOptions?.HttpEndpoint ?? null,
+                  monitoring: i.Monitoring?.State ?? null,
+                  platform: i.PlatformDetails ?? null,
+                  architecture: i.Architecture ?? null,
+                  lifecycle: i.InstanceLifecycle ?? 'on-demand',
+                  ebsOptimized: Boolean(i.EbsOptimized),
+                  launchTime: iso(i.LaunchTime),
+                  volumeIds: (i.BlockDeviceMappings ?? []).map((b) => b.Ebs?.VolumeId ?? '').filter(Boolean),
+                  autoScalingGroup: tags['aws:autoscaling:groupName'] ?? null,
+                },
+              }),
+            )
+            if (i.SubnetId) out.relationships.push(rel(uid('ec2.subnet', i.SubnetId), me, 'contains', 'Instance.SubnetId'))
+            for (const g of sgIds) out.relationships.push(rel(me, uid('ec2.security_group', g), 'protected_by', 'Instance.SecurityGroups'))
+          }
+        }
+      },
+    )
 
-    const volumes = await collectPages(async (NextToken) => {
-      const r = await ec2.send(new DescribeVolumesCommand({ NextToken, MaxResults: 500 }))
-      return { items: r.Volumes, next: r.NextToken }
-    })
-    for (const v of volumes.items) {
-      const tags = tagsFromList(v.Tags)
-      const me = uid('ec2.volume', v.VolumeId!)
-      const attachedTo = (v.Attachments ?? []).map((a) => a.InstanceId ?? '').filter(Boolean)
-      out.resources.push(
-        makeResource(ctx, {
-          type: 'ec2.volume',
-          nativeId: v.VolumeId!,
-          name: nameTag(tags),
-          tags,
-          sourceApi: 'ec2:DescribeVolumes',
-          config: {
-            volumeType: v.VolumeType ?? null,
-            sizeGiB: v.Size ?? null,
-            iops: v.Iops ?? null,
-            throughput: v.Throughput ?? null,
-            encrypted: Boolean(v.Encrypted),
-            kmsKeyId: v.KmsKeyId ?? null,
-            state: v.State ?? null,
-            availabilityZone: v.AvailabilityZone ?? null,
-            attachedInstanceIds: attachedTo,
-            createdAt: iso(v.CreateTime),
-          },
-        }),
-      )
-      for (const inst of attachedTo) out.relationships.push(rel(me, uid('ec2.instance', inst), 'attached_to', 'Volume.Attachments.InstanceId'))
-      const key = uidFromArn(v.KmsKeyId)
-      if (key) out.relationships.push(rel(me, key, 'uses_key', 'Volume.KmsKeyId'))
-    }
+    const volumes = await forEachPage(
+      async (NextToken) => {
+        const r = await ec2.send(new DescribeVolumesCommand({ NextToken, MaxResults: 500 }))
+        return { items: r.Volumes, next: r.NextToken }
+      },
+      (page) => {
+        for (const v of page) {
+          const tags = tagsFromList(v.Tags)
+          const me = uid('ec2.volume', v.VolumeId!)
+          const attachedTo = (v.Attachments ?? []).map((a) => a.InstanceId ?? '').filter(Boolean)
+          out.resources.push(
+            makeResource(ctx, {
+              type: 'ec2.volume',
+              nativeId: v.VolumeId!,
+              name: nameTag(tags),
+              tags,
+              sourceApi: 'ec2:DescribeVolumes',
+              config: {
+                volumeType: v.VolumeType ?? null,
+                sizeGiB: v.Size ?? null,
+                iops: v.Iops ?? null,
+                throughput: v.Throughput ?? null,
+                encrypted: Boolean(v.Encrypted),
+                kmsKeyId: v.KmsKeyId ?? null,
+                state: v.State ?? null,
+                availabilityZone: v.AvailabilityZone ?? null,
+                attachedInstanceIds: attachedTo,
+                createdAt: iso(v.CreateTime),
+              },
+            }),
+          )
+          for (const inst of attachedTo) out.relationships.push(rel(me, uid('ec2.instance', inst), 'attached_to', 'Volume.Attachments.InstanceId'))
+          const key = uidFromArn(v.KmsKeyId)
+          if (key) out.relationships.push(rel(me, key, 'uses_key', 'Volume.KmsKeyId'))
+        }
+      },
+    )
 
-    const snapshots = await collectPages(async (NextToken) => {
-      const r = await ec2.send(new DescribeSnapshotsCommand({ OwnerIds: ['self'], NextToken, MaxResults: 1000 }))
-      return { items: r.Snapshots, next: r.NextToken }
-    }, 5)
-    for (const s of snapshots.items) {
-      const tags = tagsFromList(s.Tags)
-      out.resources.push(
-        makeResource(ctx, {
-          type: 'ec2.snapshot',
-          nativeId: s.SnapshotId!,
-          name: nameTag(tags),
-          tags,
-          sourceApi: 'ec2:DescribeSnapshots',
-          config: { volumeId: s.VolumeId ?? null, sizeGiB: s.VolumeSize ?? null, encrypted: Boolean(s.Encrypted), startTime: iso(s.StartTime), storageTier: s.StorageTier ?? null, state: s.State ?? null },
-        }),
-      )
-    }
+    const snapshots = await forEachPage(
+      async (NextToken) => {
+        const r = await ec2.send(new DescribeSnapshotsCommand({ OwnerIds: ['self'], NextToken, MaxResults: 1000 }))
+        return { items: r.Snapshots, next: r.NextToken }
+      },
+      (page) => {
+        for (const s of page) {
+          const tags = tagsFromList(s.Tags)
+          out.resources.push(
+            makeResource(ctx, {
+              type: 'ec2.snapshot',
+              nativeId: s.SnapshotId!,
+              name: nameTag(tags),
+              tags,
+              sourceApi: 'ec2:DescribeSnapshots',
+              config: { volumeId: s.VolumeId ?? null, sizeGiB: s.VolumeSize ?? null, encrypted: Boolean(s.Encrypted), startTime: iso(s.StartTime), storageTier: s.StorageTier ?? null, state: s.State ?? null },
+            }),
+          )
+        }
+      },
+      5,
+    )
 
     const enc = await ec2.send(new GetEbsEncryptionByDefaultCommand({}))
     out.resources.push(

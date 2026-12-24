@@ -27,6 +27,53 @@ export function endpointOverride(env: Pick<CloudEnv, 'CLOUD_AWS_ENDPOINT' | 'CLO
   return env.CLOUD_ALLOW_ENDPOINT_OVERRIDE === 'true' && env.CLOUD_AWS_ENDPOINT ? env.CLOUD_AWS_ENDPOINT : undefined
 }
 
+/** Request inputs that carry a continuation token mark a follow-up page of a paginated operation. */
+const PAGE_TOKENS = [
+  'NextToken',
+  'nextToken',
+  'Marker',
+  'NextMarker',
+  'ContinuationToken',
+  'PaginationToken',
+  'Position',
+  'position',
+  'StartingToken',
+  'ExclusiveStartTableName',
+  'KeyMarker',
+  'NextPageToken',
+  'nextPageToken',
+]
+
+const THROTTLING = new Set([
+  'Throttling',
+  'ThrottlingException',
+  'ThrottledException',
+  'RequestThrottledException',
+  'TooManyRequestsException',
+  'ProvisionedThroughputExceededException',
+  'RequestLimitExceeded',
+  'BandwidthLimitExceeded',
+  'RequestThrottled',
+  'SlowDown',
+  'PriorRequestNotComplete',
+  'EC2ThrottledException',
+])
+
+export type AttemptOutcome = 'throttled' | 'server_error' | 'client_error' | 'network_error' | 'cancelled'
+
+/** Classifies a failed HTTP attempt from the error the SDK raised for it. Only the error name and status are read. */
+export function classifyAttempt(err: unknown): AttemptOutcome {
+  const e = err as { name?: string; $metadata?: { httpStatusCode?: number }; $retryable?: { throttling?: boolean } }
+  if (e?.name === 'AbortError') return 'cancelled'
+  const status = e?.$metadata?.httpStatusCode
+  if (status === 429 || THROTTLING.has(e?.name ?? '') || e?.$retryable?.throttling) return 'throttled'
+  if (typeof status === 'number' && status >= 500) return 'server_error'
+  if (typeof status === 'number' && status >= 400) return 'client_error'
+  return 'network_error'
+}
+
+const opName = (client: string | undefined, command: string | undefined) => `${(client ?? 'Unknown').replace(/Client$/, '')}.${(command ?? 'Unknown').replace(/Command$/, '')}`
+
 export function makeClient<C>(Ctor: ClientCtor<C>, o: ClientOptions, budget?: RequestBudget): C {
   const client = new Ctor({
     region: o.region,
@@ -39,18 +86,38 @@ export function makeClient<C>(Ctor: ClientCtor<C>, o: ClientOptions, budget?: Re
   const send = c.send.bind(client)
   // Every parsed response is scrubbed before any caller can read it (see sensitive.ts).
   c.send = (...a: unknown[]) => {
-    budget?.use()
+    if (budget) {
+      const cmd = a[0] as { constructor?: { name?: string }; input?: Record<string, unknown> } | undefined
+      budget.begin(
+        opName(Ctor.name, cmd?.constructor?.name),
+        PAGE_TOKENS.some((k) => Boolean(cmd?.input?.[k])),
+      )
+    }
     // Attach the cancellation signal unless the caller passed its own options.
     const args = budget && a.length === 1 ? [a[0], { abortSignal: budget.controller.signal }] : a
-    return Promise.resolve(send(...args)).then((out) => scrubResponse(out))
+    return Promise.resolve(send(...args)).then(
+      (out) => scrubResponse(out),
+      (err) => {
+        // In-flight requests aborted by cancellation; requests refused before sending are counted in use().
+        if (budget && (err as { name?: string })?.name === 'AbortError') budget.stats.cancelled++
+        throw err
+      },
+    )
   }
   if (budget) {
-    // Each HTTP attempt is a Worker subrequest. The first attempt is counted in send(); retries are counted per attempt here.
+    // Runs once per HTTP attempt (inside the SDK retry loop). Retries consume budget like first attempts, because every
+    // attempt is a Worker subrequest; the outcome of each failed attempt is classified from its error name and status.
     c.middlewareStack.add(
-      (next: (args: unknown) => Promise<unknown>, context: { sahabaAttempt?: number }) => async (args: unknown) => {
+      (next: (args: unknown) => Promise<unknown>, context: { sahabaAttempt?: number; clientName?: string; commandName?: string }) => async (args: unknown) => {
         context.sahabaAttempt = (context.sahabaAttempt ?? 0) + 1
-        if (context.sahabaAttempt > 1) budget.use()
-        return next(args)
+        if (context.sahabaAttempt > 1) budget.retry()
+        budget.attempt(opName(context.clientName ?? Ctor.name, context.commandName))
+        try {
+          return await next(args)
+        } catch (err) {
+          budget.failed(classifyAttempt(err))
+          throw err
+        }
       },
       { step: 'finalizeRequest', name: 'sahabaRequestBudget' },
     )
@@ -61,18 +128,81 @@ export function makeClient<C>(Ctor: ClientCtor<C>, o: ClientOptions, budget?: Re
 /** Default number of AWS HTTP requests one collector step may make; keeps a step below the Worker subrequest limit. */
 export const DEFAULT_REQUEST_BUDGET = 900
 
+/**
+ * Per-step request accounting. Logical operations are SDK send() calls; HTTP attempts are what actually left the Worker
+ * (first attempts and retries). STS calls are counted separately. No payloads, headers or credentials are recorded,
+ * only operation names (for example EC2.DescribeInstances) and counts.
+ */
+export interface RequestStats {
+  operations: number
+  paginatedOperations: number
+  stsOperations: number
+  httpAttempts: number
+  stsAttempts: number
+  retries: number
+  throttled: number
+  serverErrors: number
+  clientErrors: number
+  networkErrors: number
+  cancelled: number
+  byOperation: Record<string, number>
+}
+
+const isSts = (op: string) => op.startsWith('STS.')
+
 export class RequestBudget {
   used = 0
   limit: number
   cancelled = false
+  readonly stats: RequestStats = {
+    operations: 0,
+    paginatedOperations: 0,
+    stsOperations: 0,
+    httpAttempts: 0,
+    stsAttempts: 0,
+    retries: 0,
+    throttled: 0,
+    serverErrors: 0,
+    clientErrors: 0,
+    networkErrors: 0,
+    cancelled: 0,
+    byOperation: {},
+  }
   /** Aborts in-flight AWS requests when the scan is cancelled. */
   readonly controller = new AbortController()
   constructor(limit: number) {
     this.limit = limit
   }
+  /** Reserves budget for a request. Throws ScanCancelled or RequestBudgetExceeded instead of sending. */
   use() {
-    if (this.cancelled) throw Object.assign(new Error('scan cancelled'), { name: 'ScanCancelled' })
+    if (this.cancelled) {
+      this.stats.cancelled++
+      throw Object.assign(new Error('scan cancelled'), { name: 'ScanCancelled' })
+    }
     if (++this.used > this.limit) throw Object.assign(new Error('request budget exceeded'), { name: 'RequestBudgetExceeded' })
+  }
+  /** A logical operation (one send() call) is starting. */
+  begin(op: string, paginated: boolean) {
+    this.use()
+    this.stats.operations++
+    if (paginated) this.stats.paginatedOperations++
+    if (isSts(op)) this.stats.stsOperations++
+  }
+  retry() {
+    this.use()
+    this.stats.retries++
+  }
+  /** An HTTP attempt is about to be sent. */
+  attempt(op: string) {
+    this.stats.httpAttempts++
+    if (isSts(op)) this.stats.stsAttempts++
+    this.stats.byOperation[op] = (this.stats.byOperation[op] ?? 0) + 1
+  }
+  failed(outcome: AttemptOutcome) {
+    if (outcome === 'throttled') this.stats.throttled++
+    else if (outcome === 'server_error') this.stats.serverErrors++
+    else if (outcome === 'client_error') this.stats.clientErrors++
+    else if (outcome === 'network_error') this.stats.networkErrors++
   }
   cancel() {
     this.cancelled = true
@@ -92,14 +222,18 @@ export function resetCredentialCache() {
   brokerCache = null
 }
 
-async function brokerCredentials(env: CloudEnv): Promise<AwsCredentials> {
+async function brokerCredentials(env: CloudEnv, budget?: RequestBudget): Promise<AwsCredentials> {
   if (!env.SAHABA_AWS_ACCESS_KEY_ID || !env.SAHABA_AWS_SECRET_ACCESS_KEY || !env.SAHABA_BROKER_ROLE_ARN) throw new CloudError('platform_not_configured', 503)
   if (brokerCache && brokerCache.until > Date.now()) return brokerCache.creds
-  const sts = makeClient(STSClient, {
-    region: STS_REGION,
-    credentials: { accessKeyId: env.SAHABA_AWS_ACCESS_KEY_ID, secretAccessKey: env.SAHABA_AWS_SECRET_ACCESS_KEY },
-    endpoint: endpointOverride(env),
-  })
+  const sts = makeClient(
+    STSClient,
+    {
+      region: STS_REGION,
+      credentials: { accessKeyId: env.SAHABA_AWS_ACCESS_KEY_ID, secretAccessKey: env.SAHABA_AWS_SECRET_ACCESS_KEY },
+      endpoint: endpointOverride(env),
+    },
+    budget,
+  )
   try {
     const r = await sts.send(new AssumeRoleCommand({ RoleArn: env.SAHABA_BROKER_ROLE_ARN, RoleSessionName: 'sahaba-broker', DurationSeconds: 3600 }))
     const c = r.Credentials
@@ -120,13 +254,17 @@ export interface CustomerSession {
   accountId: string
 }
 
-/** Assumes the customer role and verifies the resulting identity belongs to the account in the ARN. */
-export async function assumeCustomerRole(env: CloudEnv, roleArn: string, externalId: string, sessionName: string): Promise<CustomerSession> {
+/**
+ * Assumes the customer role and verifies the resulting identity belongs to the account in the ARN.
+ * With a budget, the STS calls (broker AssumeRole when not cached, customer AssumeRole, GetCallerIdentity) are counted in
+ * the step's request accounting like any other AWS request.
+ */
+export async function assumeCustomerRole(env: CloudEnv, roleArn: string, externalId: string, sessionName: string, budget?: RequestBudget): Promise<CustomerSession> {
   const expectedAccount = accountIdFromRoleArn(roleArn)
   if (!expectedAccount) throw new CloudError('invalid_input')
-  const broker = await brokerCredentials(env)
+  const broker = await brokerCredentials(env, budget)
   const endpoint = endpointOverride(env)
-  const sts = makeClient(STSClient, { region: STS_REGION, credentials: broker, endpoint })
+  const sts = makeClient(STSClient, { region: STS_REGION, credentials: broker, endpoint }, budget)
   let creds: AwsCredentials
   try {
     const r = await sts.send(new AssumeRoleCommand({ RoleArn: roleArn, RoleSessionName: sessionName.replace(/[^\w+=,.@-]/g, '-').slice(0, 64), ExternalId: externalId, DurationSeconds: SESSION_SECONDS }))
@@ -143,7 +281,7 @@ export async function assumeCustomerRole(env: CloudEnv, roleArn: string, externa
     }
     throw new CloudError('assume_role_denied', 400)
   }
-  const who = makeClient(STSClient, { region: STS_REGION, credentials: creds, endpoint })
+  const who = makeClient(STSClient, { region: STS_REGION, credentials: creds, endpoint }, budget)
   const id = await who.send(new GetCallerIdentityCommand({}))
   if (id.Account !== expectedAccount) throw new CloudError('account_mismatch', 400)
   return { credentials: creds, accountId: expectedAccount }

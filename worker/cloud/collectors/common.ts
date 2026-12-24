@@ -60,6 +60,29 @@ export async function collectPages<T>(fetchPage: (token: string | undefined) => 
   return { items, truncated: true }
 }
 
+/**
+ * Streaming form of collectPages: each page is handed to `onPage` and nothing is kept, so only one page of SDK response
+ * objects is alive at a time. Normalized output still accumulates in the collector. Same caps as collectPages.
+ */
+export async function forEachPage<T>(
+  fetchPage: (token: string | undefined) => Promise<{ items: T[] | undefined; next: string | undefined }>,
+  onPage: (items: T[]) => void,
+  maxPages = MAX_PAGES,
+): Promise<{ count: number; truncated: boolean }> {
+  let count = 0
+  let token: string | undefined
+  for (let page = 0; page < maxPages; page++) {
+    const r = await fetchPage(token)
+    if (r.items) {
+      onPage(r.items)
+      count += r.items.length
+    }
+    token = r.next
+    if (!token || count >= MAX_ITEMS_PER_COLLECTOR) return { count, truncated: Boolean(token) }
+  }
+  return { count, truncated: true }
+}
+
 /* ------------------------------------------------------------------ sanitizing untrusted strings */
 
 // eslint-disable-next-line no-control-regex

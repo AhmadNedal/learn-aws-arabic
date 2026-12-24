@@ -173,5 +173,104 @@ Each template carries `Metadata.SahabaTemplateVersion` and a parameter for the E
   5. **Downstream copies.** Snapshots, change events, reports and the advisor context are all built from the stored configs, so they inherit steps 2 and 3. A regression test plants a canary secret in every one of these API responses, runs a full scan, and asserts the canary is absent from every D1 table, every log line, every API response, the report and the advisor context.
   6. **Residual exposure (only with the `workload` profile).** The raw HTTP response exists briefly in Worker memory before parsing, and a compromise of the platform principal could call these APIs directly. The wizard shows this warning in Arabic, and customers should keep secrets in Secrets Manager or SSM Parameter Store, which the template denies.
 - Customer sessions are cached per isolate keyed by connection, role ARN and ExternalId, and refreshed when less than four minutes remain.
-- Every collector step has a request budget (`CLOUD_REQUEST_BUDGET`), and each connection has an inventory cap (`CLOUD_MAX_RESOURCES`, default 5,000 from measured memory use); reaching either is recorded on the stage, never silent.
+- Every collector step has a request budget (`CLOUD_REQUEST_BUDGET`), and each connection has an inventory cap (`CLOUD_MAX_RESOURCES`, default 5,000, kept conservative until memory on Cloudflare is measured; the pipeline itself is now bounded, SYSTEM_ARCHITECTURE.md section 16); reaching either is recorded on the stage, never silent.
 - The advisor sends summarized findings (resource names, evidence, scores; never credentials) to the AI provider; the UI says so. Only references are validated: free-text answers can still be wrong, which the UI states.
+
+## 8. Pre-pilot permission and security audit (2026-12-24)
+
+Verification class of everything in this section: **verified locally with mocks and static analysis**. Nothing here has run against
+AWS or a deployed Worker.
+
+### 8.1 API inventory
+
+`worker/cloud/api-inventory.ts` lists all 96 AWS APIs Sahaba can call. For each one it records the SDK command, IAM action, the
+collector (or platform, connection, metrics, costs path) that calls it, and the most sensitive class of data its response can carry
+(`config`, `personal`, `secrets`, `financial`, `credentials`). It also names the response keys that are scrubbed on receipt.
+`docs/cloud-intelligence/AWS_API_INVENTORY.md` is generated from it and shows, per API, whether it is enabled by default, whether it
+needs the `workload` profile, and whether sanitization happens before processing. `test/cloud/permissions-audit.test.ts` keeps the
+inventory exact:
+
+- A static scan of every collector, `telemetry.ts`, `connections.ts` and `aws.ts` resolves each `new XCommand(` through its
+  `@aws-sdk/client-*` import, aliases included. Every command must be in the inventory and every inventory entry must be used.
+- Each collector's declared `actions` equal the inventory actions for that collector. The template is built from those
+  declarations, so it grants exactly what the code calls, no more.
+- Collectors never construct SDK clients themselves (static check); every client comes from `ctx.client()`, which is `makeClient`.
+  `scrubResponse` therefore runs on every parsed response before any collector code can read it.
+- Every entry classed `secrets` (and the SNS `personal` entry) names its scrubbed keys. Each key is checked against `DROP_KEYS` and
+  against a canary that is placed at the top level and nested.
+- The generated document must equal the generator output.
+
+### 8.2 IAM policy evaluation
+
+The test evaluates the generated policy with IAM's evaluation order for identity policies: an explicit Deny wins, then any Allow,
+otherwise implicit deny. Wildcards are matched case-insensitively for actions and exactly for resources. This runs for four profile
+sets: basic; the wizard default (basic, security, reliability); every profile except workload; every profile. Results:
+
+- Every inventory API is allowed exactly when a selected profile uses its action, and is not allowed otherwise.
+- `lambda:ListFunctions`, `ecs:DescribeTaskDefinition` and `states:DescribeStateMachine` are explicitly denied without `workload`.
+- Every data-plane action in `DATA_DENY_ACTIONS` is explicitly denied in every profile set. Write and escalation actions are never
+  allowed: `s3:PutObject`, `ec2:TerminateInstances`, `iam:CreateAccessKey`, `iam:PassRole`, `lambda:InvokeFunction`,
+  `sts:AssumeRole`.
+- `apigateway:GET` is allowed on `/restapis`, `/restapis/*/stages`, `/apis` and `/apis/*/stages`. It is explicitly denied on API
+  keys, exports and domain names, and implicitly denied elsewhere (usage plans, resources, deployments, client certificates).
+- Allowed actions are `Describe*`, `Get*` or `List*` (or `apigateway:GET`) without wildcards. The role has no managed policies and
+  a 3600-second maximum session. Its trust policy has one statement: the broker role, `sts:AssumeRole`, with
+  `StringEquals sts:ExternalId`.
+
+Not covered by this evaluator: service control policies, permission boundaries, session policies and resource policies in the
+customer account (they can only reduce access), and AWS's own action-to-API mapping, which only a live call confirms.
+
+### 8.3 Secret-bearing APIs enabled by default (owner decision)
+
+IAM cannot filter response fields. Three APIs in default profiles can return secrets in their responses:
+
+- API Gateway `GetStages`, v1 and v2 (stage variables).
+- CloudFront `ListDistributions` (origin custom headers).
+- EventBridge `ListTargetsByRule` (`Input`, `InputTransformer`, `HttpParameters`).
+
+For these the values reach Worker memory and are removed by `scrubResponse` before collector code runs. They are never stored,
+logged, reported or sent to the advisor, and the canary test covers each one. Moving them behind the opt-in `workload` profile
+would remove the in-memory exposure at the cost of the default inventory of APIs, distributions and event targets. This is
+recorded as an owner decision in PRODUCTION_READINESS_AUDIT.md and PILOT_CHECKLIST.md item 0.8. The behavior is unchanged.
+
+### 8.4 Workload profile
+
+A scan in every profile set without `workload` is run with every SDK client mocked. Every command sent is recorded, and none of
+the workload-only APIs is sent: Lambda `ListFunctions`, `ListEventSourceMappings` and `GetFunctionConcurrency`; ECS
+`DescribeTaskDefinition`; Step Functions `ListStateMachines` and `DescribeStateMachine`. ECS `ListClusters`, `ListServices` and
+`DescribeServices` are shared with the default ECS collector.
+
+### 8.5 Canary coverage
+
+The canary is a unique string placed in the mocked responses of the following APIs:
+
+- Lambda environment variables (in two scans, so drift events with before and after values exist).
+- ECS `environment`, `secrets`, `environmentFiles` and `repositoryCredentials`.
+- API Gateway v1 and v2 stage variables.
+- CloudFront custom headers.
+- EventBridge `Input`, `InputTransformer` and `HttpParameters` header and query values.
+- The Step Functions definition.
+- SNS e-mail, SMS and HTTPS endpoints.
+
+After both scans the canary must be absent from:
+
+- Every D1 table, including change events, snapshots, findings, step metrics with operation counts, and audit rows.
+- Every log line.
+- Both scan detail responses, including request accounting and per-step metrics, and the scan list.
+- The overview, resources, findings, changes (all and modified), architecture, report, Well-Architected, DR, costs and rules
+  endpoints.
+- The detail view of every stored resource.
+- The advisor context.
+
+### 8.6 Request accounting and privacy
+
+Per-step accounting (`cloud_step_metrics`, `GET /api/cloud/scans/:id`) stores counts plus operation names such as
+`EC2.DescribeInstances`. It never stores request or response bodies, headers, ARNs, ExternalIds or credentials. Failed attempts are
+classified from the SDK error name and HTTP status only (`classifyAttempt`). A test asserts that the accounting of an STS chain
+contains no key ID, secret, ExternalId or session value.
+
+### 8.7 Concurrency
+
+At most one active scan per connection is now enforced by the database: a partial unique index on `cloud_scans (connection_id)` for
+queued or running scans (migration 6). Two start requests that both pass the application check cannot create two scans; the second
+gets `409 scan_in_progress` (tested with simultaneous starts).

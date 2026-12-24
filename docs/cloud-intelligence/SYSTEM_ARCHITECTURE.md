@@ -281,14 +281,16 @@ Workflow steps can be retried, and a scan can in principle be executed again. Ev
 
 | Data | Mechanism |
 | --- | --- |
-| Resources | Upsert on `(connection_id, uid)`. A retried stage finds equal hashes and records no second change. |
+| Resources | Upsert on `(connection_id, uid)`, written in chunks of 500 rows. Each chunk's change events and upserts are one atomic batch, so a stage interrupted between chunks resumes on retry: written chunks find equal hashes and record no second change, unwritten chunks have neither. |
+| Relationships | Mark and sweep: edges are upserted with the scan ID, and only a fully successful stage then deletes this collector's older edges in the region. An interruption leaves extra stale edges until the sweep, never fewer edges. |
 | Change events | `UNIQUE (connection_id, scan_id, uid, change_kind)` with `INSERT OR IGNORE` (migration 5 also removes earlier duplicates). |
-| Findings | `UNIQUE (connection_id, rule_id, resource_uid)` upsert. Finding events use `UNIQUE (finding_id, scan_id, event)` with `INSERT OR IGNORE`. |
+| Findings | `UNIQUE (connection_id, rule_id, resource_uid)` upsert, in chunks. `opened` and `reopened` events are derived in SQL in the same batch as the upsert, so a retried chunk cannot emit them twice. Finding events use `UNIQUE (finding_id, scan_id, event)` with `INSERT OR IGNORE`. The `opened` / `resolved` counts returned by analysis are read back from the event table, so a retried step reports the same numbers. |
 | Snapshots | `UNIQUE (connection_id, scan_id, kind)`; a retried analysis replaces its own snapshot. |
 | Stages and progress | `INSERT OR REPLACE` on `(scan_id, region, collector)`. `collectors_done` and `collectors_failed` are recomputed from the stage table instead of incremented. |
 | Scan status | `finish()` only moves a scan out of `queued` or `running`, so a retried or late step can never overwrite `cancelled`, `failed` or `succeeded`. The plan step accepts `running`, so a retried plan continues the same scan. |
 | Workflow instance | The instance id is the scan id, so a scan cannot be started twice. If creation fails, the scan is marked `failed` (`scans_unavailable`). |
-| Step metrics | `INSERT OR REPLACE` on `(scan_id, step)`; the last attempt wins. |
+| Step metrics | Upsert on `(scan_id, step)`: per-execution columns describe the last execution; `executions`, `total_http_attempts` and `total_sts_attempts` accumulate over every execution, including failed ones. |
+| Active scan | Partial unique index `cloud_scans_one_active` (one queued or running scan per connection), so concurrent start requests cannot create two scans. |
 | Reports | Generated on demand and never stored. Each export writes one audit-log row by design. |
 
 Tests run whole scans with every step executed twice, and with every step failing once after its side effects. They assert identical row counts, statuses and progress, plus zero duplicates.
@@ -298,11 +300,65 @@ Tests run whole scans with every step executed twice, and with every step failin
 1. `POST /api/cloud/scans/:id/cancel` sets `cancel_requested`, terminates the Workflow instance when a binding exists, and marks the scan `cancelled` immediately.
 2. **Between steps:** every step checks the flag first and returns without work. The runner then stops scheduling steps (inline mode) or no further step is scheduled (terminated Workflow).
 3. **During an AWS request:** a running collector polls the flag every 5 s (`CLOUD_CANCEL_POLL_MS`). When it flips, the step's request budget refuses new requests and aborts in-flight ones through an `AbortSignal`. A request that has already finished returns normally. The collector then persists nothing, and the stage is recorded as `skipped` with `cancelled`.
-4. **When the Workflow is terminated in the middle of a step,** that step's in-progress code is abandoned. Because each step writes its data in one atomic D1 batch, the stage is either fully written or not written at all.
+4. **When the Workflow is terminated in the middle of a step,** that step's in-progress code is abandoned. Collection steps now persist in chunks (section 16), so a step terminated during persistence can leave its first chunks written: real observations, each chunk with its change events. The stage row is not written, reconciliation and analysis do not run for the cancelled scan, and the next scan refreshes the rest. A cancellation flag seen by the in-step poll during persistence does not interrupt it; the stage completes and the scan stops at the next step (tested).
 5. **Data left behind:** stages that completed before the cancellation stay. Their resources and change events are real observations, and the next scan treats them normally. Reconciliation, analysis, findings, scores and snapshots do not run for a cancelled scan, so the dashboards keep showing the last completed analysis.
 
-Verified: unit and integration tests in all three cases, plus one cancellation in the local Workflows runtime (wrangler dev). In that run the scan stopped during its second collector, no further stage ran, and no snapshot was written. Not verified on Cloudflare.
+Verified: unit and integration tests in all cases (collection, between steps, persistence), plus cancellations in the local Workflows runtime (wrangler dev) at 1,000 and 5,000 resources: the scan stopped during its second collector, no further stage ran, no snapshot was written (LOAD_TEST_RESULTS.md). Not verified on Cloudflare.
 
 ### Step instrumentation
 
-Every step records `duration_ms`, `aws_requests` (HTTP attempts including retries), `d1_queries`, `max_param_bytes` and `result_bytes` in `cloud_step_metrics`, and logs a `scan_step` event. This gives production the same measurements as the load harness (LOAD_TEST_RESULTS.md).
+Every step records duration, request accounting (section 16), `d1_queries`, D1 `rows_read` and `rows_written` (from D1's own result meta; null where the platform does not report them), `max_param_bytes` and `result_bytes` in `cloud_step_metrics`, and logs a `scan_step` event. Metrics are recorded for failed executions too. `GET /api/cloud/scans/:id` returns the per-scan totals (`requests`) and per-step rows (`steps`). This gives production the same measurements as the load harness (LOAD_TEST_RESULTS.md).
+
+## 16. Memory model and request accounting (2026-12-24)
+
+### 16.1 Large in-memory collections, before and after
+
+| Where | Before | After | Remaining complexity |
+| --- | --- | --- | --- |
+| Collector SDK responses | Every page of every list held until normalization (about 5 KB per EC2 instance). Several EC2 Describe APIs were called without `MaxResults`, so AWS can return a whole region in one response. | `forEachPage` normalizes each page as it arrives (EC2 instances, volumes, snapshots, and every EC2 network list), and every EC2 network list now sets `MaxResults`. | One page of SDK objects. The normalized output of a collector still accumulates for its region: O(resources of that collector). |
+| Stage persistence | All rows, all change records and every JSON chunk of the stage were built at once and written in one batch. | 500-row chunks, each one batch with its change events and upserts. The previous config is read only for rows whose hash changed, in one query per chunk. | O(chunk) beyond the collector output. |
+| Removal reconciliation | Every removed resource's config loaded in one query. | 500 rows per chunk, each chunk's events and deletes in one batch. | O(chunk). |
+| Inventory reads | One unbounded `SELECT` of the whole inventory (raw strings plus parsed objects at once). Results larger than 50 MB will fail on D1 from November 2026. | Keyset pages of 1,000 rows in uid order, so the order is deterministic. Relationship endpoints share the resource uid strings, and repeated values are interned. The metrics step reads only its region and the metric-bearing types. | The analysis still holds the whole inventory (see below). |
+| Rule results | Every rule x resource result (about 125,000 objects at 20,000 resources), copied again per category and pillar. | Streamed from a generator into accumulators (`ScoreAccumulator`, `WaAccumulator`, `SavingsAccumulator`, counters). Results are never collected. | O(rules) plus O(distinct cost components). |
+| Existing findings | All findings of the connection loaded (about 43,000 rows at 20,000 resources). | Never loaded as a whole. Lifecycle events are derived in SQL per write chunk. Stale open findings are read in keyset pages, and their current outcome is recomputed (rules are pure). | O(chunk). |
+| Finding writes | Every upsert JSON chunk of the scan built at once (about 33 MB at 20,000). | Flushed every 1,000 findings or about 400 KB, whichever comes first. | O(chunk). |
+| Cross-resource lookups | Linear scans inside rules (for example, a security group lookup per instance). | Lazily built indexes (`byNativeId`, `where`) and `memo` for per-analysis sets. Results are identical; a test compares indexed and linear lookups. | O(resources of the indexed type), built once. |
+
+The analysis is not streaming over the inventory: it materializes every stored resource and relationship once, because rules
+make cross-resource lookups (volumes of an instance, security groups of an instance, subnets and NAT gateways of a VPC, queues
+targeting a dead-letter queue, backup coverage, account-level settings). Everything else in the pipeline is bounded by a chunk or
+page size. Measured effect: LOAD_TEST_RESULTS.md.
+
+Determinism: the inventory is read in uid order, rules run in catalog order, and accumulators consume results in that order. A
+test compares the streaming analysis with a reference that materializes every result the old way. It covers four scans over a
+generated inventory with fixes, regressions, removals and returns, and checks every finding's state, result and evidence, every
+event, the category scores, the savings and the Well-Architected snapshot. The architecture snapshot now follows uid order rather
+than insertion order.
+
+### 16.2 Request accounting
+
+Every AWS client is built by `makeClient`. With a step's `RequestBudget` it records:
+
+| Counter | Meaning |
+| --- | --- |
+| `operations` | Logical SDK operations (one `send()` call), STS included. |
+| `paginated_operations` | Operations whose input carried a continuation token (a follow-up page). |
+| `sts_operations`, `total_sts_attempts` | STS calls (broker `AssumeRole`, customer `AssumeRole`, `GetCallerIdentity`), counted when the session cache misses. Workflow steps may run in fresh isolates where the cache is empty. |
+| `http_attempts` | HTTP requests actually sent by the last execution of the step: first attempts and retries (a middleware inside the SDK retry loop). |
+| `retries` | Attempts beyond the first. They consume the request budget like first attempts. |
+| `throttled`, `server_errors`, `client_errors`, `network_errors` | Classification of failed attempts from the error name and HTTP status (`classifyAttempt`). |
+| `cancelled_requests` | Requests refused after cancellation, plus in-flight requests aborted by it. |
+| `executions`, `total_http_attempts` | Executions of the step and HTTP attempts summed over all of them, so Workflow retries and replays are counted. |
+| `operation_counts` | HTTP attempts per operation name of the last execution, for example `{"EC2.DescribeInstances": 5}`. |
+
+Logical operations and HTTP requests differ for these reasons: retries add requests; an operation that fails before sending (for
+example, an endpoint that cannot be resolved) adds an operation without a request; a step executed twice doubles requests but not
+per-execution figures. Instrumentation itself makes no AWS requests. It adds one D1 statement per step execution and one summary
+query when the scan finishes.
+
+The earlier discrepancy (proxy 102, application 52) is fully explained. It came from the scan in which every step ran twice: the
+proxy counted both executions, while `INSERT OR REPLACE` kept only the last one. The 3 STS requests per cold scan were not
+counted at all, and one S3 Control operation in the emulator never reached HTTP. With the new accounting, application totals
+equal the proxy's count in every load-test run, including the retried-steps runs (LOAD_TEST_RESULTS.md). The local HTTP-server
+tests (`test/cloud/accounting.test.ts`) check throttling, retry exhaustion, client errors, pagination, budget exhaustion,
+cancellation and STS separately.

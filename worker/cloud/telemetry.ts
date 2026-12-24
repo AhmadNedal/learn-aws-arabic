@@ -62,6 +62,9 @@ export const METRIC_SPECS: Record<string, MetricSpec[]> = {
 export const METRIC_ACTIONS = ['cloudwatch:GetMetricData']
 
 /** Collects hourly metric data for one region and stores summaries. Returns the number of summaries stored. */
+/** Resource types that have metric definitions; the metrics step reads only these. */
+export const METRIC_TYPES = Object.keys(METRIC_SPECS)
+
 export async function collectMetrics(db: D1Database, connectionId: string, ctx: CollectorContext, resources: StoredResource[], now = Date.now()) {
   const queries: { q: MetricDataQuery; uid: string; key: string; stat: string }[] = []
   for (const [type, specs] of Object.entries(METRIC_SPECS)) {

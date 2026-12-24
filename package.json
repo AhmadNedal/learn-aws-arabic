@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:e2e": "playwright test",
-    "test:load": "node --experimental-strip-types --no-warnings scripts/cloud-load-test.ts 100 1000 5000 --out=docs/cloud-intelligence/load-test-results.json"
+    "test:load": "node --expose-gc --experimental-strip-types --no-warnings scripts/cloud-load-test.ts 100 1000 5000"
   },
   "dependencies": {
     "@aws-sdk/client-acm": "^3.1197.0",

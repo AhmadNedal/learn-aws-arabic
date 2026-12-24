@@ -11,7 +11,7 @@
  */
 
 /** Keys whose values may hold application secrets or personal data, in AWS SDK response shapes. */
-const DROP_KEYS = new Set([
+export const DROP_KEYS: ReadonlySet<string> = new Set([
   // Lambda: Environment.Variables; ECS container definitions
   'Environment',
   'environment',

@@ -73,6 +73,7 @@ function seedSecrets(mocks: ReturnType<typeof mockAllClients>) {
             { name: 'X', value: CANARY },
           ],
           secrets: [{ name: 'S', valueFrom: `arn:aws:secretsmanager:us-east-1:${ACCOUNT}:secret:${CANARY}` }],
+          environmentFiles: [{ type: 's3', value: `arn:aws:s3:::${CANARY}/app.env` }],
           repositoryCredentials: { credentialsParameter: CANARY },
           logConfiguration: { logDriver: 'awslogs' },
         },
@@ -97,11 +98,20 @@ function seedSecrets(mocks: ReturnType<typeof mockAllClients>) {
   mocks.EventBridgeClient.on(ListEventBusesCommand).resolves({ EventBuses: [{ Name: 'default', Arn: `arn:aws:events:us-east-1:${ACCOUNT}:event-bus/default` }] })
   mocks.EventBridgeClient.on(ListRulesCommand).resolves({ Rules: [{ Name: 'r', Arn: `arn:aws:events:us-east-1:${ACCOUNT}:rule/r` }] })
   mocks.EventBridgeClient.on(ListTargetsByRuleCommand).resolves({
-    Targets: [{ Id: 't', Arn: `arn:aws:lambda:us-east-1:${ACCOUNT}:function:api`, Input: `{"key":"${CANARY}"}`, HttpParameters: { HeaderParameters: { Authorization: CANARY } } }],
+    Targets: [
+      { Id: 't', Arn: `arn:aws:lambda:us-east-1:${ACCOUNT}:function:api`, Input: `{"key":"${CANARY}"}`, HttpParameters: { HeaderParameters: { Authorization: CANARY }, QueryStringParameters: { token: CANARY } } },
+      { Id: 'u', Arn: `arn:aws:lambda:us-east-1:${ACCOUNT}:function:api`, InputTransformer: { InputPathsMap: { a: '$.a' }, InputTemplate: `{"secret":"${CANARY}"}` } },
+    ],
   })
   mocks.SFNClient.on(ListStateMachinesCommand).resolves({ stateMachines: [{ stateMachineArn: `arn:aws:states:us-east-1:${ACCOUNT}:stateMachine:flow`, name: 'flow' }] })
   mocks.SFNClient.on(DescribeStateMachineCommand).resolves({ definition: `{"States":{"A":{"Resource":"arn:aws:lambda:us-east-1:${ACCOUNT}:function:api","Parameters":{"password":"${CANARY}"}}}}`, type: 'STANDARD' })
-  mocks.SNSClient.on(ListSubscriptionsCommand).resolves({ Subscriptions: [{ Protocol: 'email', Endpoint: `${CANARY}@example.com`, TopicArn: `arn:aws:sns:us-east-1:${ACCOUNT}:t` }] })
+  mocks.SNSClient.on(ListSubscriptionsCommand).resolves({
+    Subscriptions: [
+      { Protocol: 'email', Endpoint: `${CANARY}@example.com`, TopicArn: `arn:aws:sns:us-east-1:${ACCOUNT}:t` },
+      { Protocol: 'sms', Endpoint: `+1555${CANARY}`, TopicArn: `arn:aws:sns:us-east-1:${ACCOUNT}:t` },
+      { Protocol: 'https', Endpoint: `https://hooks.example.com/${CANARY}`, TopicArn: `arn:aws:sns:us-east-1:${ACCOUNT}:t` },
+    ],
+  })
 }
 
 describe('sensitive AWS metadata', () => {
@@ -139,14 +149,26 @@ describe('sensitive AWS metadata', () => {
     const mocks = mockAllClients()
     seedSecrets(mocks)
     const r = await call(env, USER_A, 'POST', `/api/cloud/connections/${id}/scans`)
+    // A second scan with changed configs, so drift events (before and after values) exist for the secret-bearing resources.
+    mocks.LambdaClient.on(ListFunctionsCommand).resolves({
+      Functions: [{ FunctionName: 'api', FunctionArn: `arn:aws:lambda:us-east-1:${ACCOUNT}:function:api`, Runtime: 'nodejs20.x', Environment: { Variables: { DB_PASSWORD: CANARY, NEW: CANARY } } }],
+    })
+    const r2 = await call(env, USER_A, 'POST', `/api/cloud/connections/${id}/scans`)
     const scan = await call(env, USER_A, 'GET', `/api/cloud/scans/${r.data.scanId}`)
+    const scan2 = await call(env, USER_A, 'GET', `/api/cloud/scans/${r2.data.scanId}`)
     expect(['succeeded', 'partial']).toContain(scan.data.scan.status)
-    const texts = [await dumpDb(env), logs.join('\n'), scan.text]
-    for (const path of ['overview', 'resources', 'findings', 'changes', 'architecture', 'report', 'wa', 'dr']) texts.push((await call(env, USER_A, 'GET', `/api/cloud/connections/${id}/${path}`)).text)
+    const texts = [await dumpDb(env), logs.join('\n'), scan.text, scan2.text, (await call(env, USER_A, 'GET', `/api/cloud/connections/${id}/scans`)).text]
+    for (const path of ['overview', 'resources?limit=500', 'findings', 'changes', 'changes?kind=modified', 'architecture', 'report', 'wa', 'dr', 'costs', 'rules'])
+      texts.push((await call(env, USER_A, 'GET', `/api/cloud/connections/${id}/${path}`)).text)
+    // Every resource detail view (config, edges, findings, change history).
+    const uids = (await env.DB.prepare('SELECT uid FROM cloud_resources').all<{ uid: string }>()).results.map((x) => x.uid)
+    for (const uid of uids) texts.push((await call(env, USER_A, 'GET', `/api/cloud/connections/${id}/resources/${encodeURIComponent(uid)}`)).text)
     texts.push(JSON.stringify(await advisorContext(env, id, ['us-east-1'])))
+    const modified = await env.DB.prepare("SELECT COUNT(*) AS n FROM cloud_changes WHERE change_kind = 'modified' AND type = 'lambda.function'").first<{ n: number }>()
+    expect(modified!.n).toBe(1)
     for (const t of texts) expect(t).not.toContain(CANARY)
     const fn = await env.DB.prepare("SELECT config FROM cloud_resources WHERE type = 'lambda.function'").first<{ config: string }>()
-    expect(JSON.parse(fn!.config).environmentVariableCount).toBe(1)
+    expect(JSON.parse(fn!.config).environmentVariableCount).toBe(2)
     const td = await env.DB.prepare("SELECT config FROM cloud_resources WHERE type = 'ecs.task_definition'").first<{ config: string }>()
     expect(JSON.parse(td!.config)).toMatchObject({ environmentVariableCount: 2, secretReferenceCount: 1, logging: true })
     const sfnEdge = await env.DB.prepare("SELECT COUNT(*) AS n FROM cloud_relationships WHERE from_uid LIKE '%sfn.state_machine%' AND to_uid LIKE '%lambda.function:api'").first<{ n: number }>()

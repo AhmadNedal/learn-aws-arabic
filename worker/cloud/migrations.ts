@@ -244,6 +244,39 @@ export const MIGRATIONS: Migration[] = [
       )`,
     ],
   },
+  {
+    version: 6,
+    name: 'request_accounting_and_bounded_reads',
+    statements: [
+      // Per-step AWS request accounting. Plain columns describe the last execution of the step; executions and the
+      // total_* columns accumulate over every execution (Workflow retries and replays), so per-scan totals are exact.
+      ...[
+        'executions INTEGER NOT NULL DEFAULT 1',
+        'operations INTEGER NOT NULL DEFAULT 0',
+        'paginated_operations INTEGER NOT NULL DEFAULT 0',
+        'sts_operations INTEGER NOT NULL DEFAULT 0',
+        'http_attempts INTEGER NOT NULL DEFAULT 0',
+        'retries INTEGER NOT NULL DEFAULT 0',
+        'throttled INTEGER NOT NULL DEFAULT 0',
+        'server_errors INTEGER NOT NULL DEFAULT 0',
+        'client_errors INTEGER NOT NULL DEFAULT 0',
+        'network_errors INTEGER NOT NULL DEFAULT 0',
+        'cancelled_requests INTEGER NOT NULL DEFAULT 0',
+        'total_http_attempts INTEGER NOT NULL DEFAULT 0',
+        'total_sts_attempts INTEGER NOT NULL DEFAULT 0',
+        'rows_read INTEGER',
+        'rows_written INTEGER',
+        "operation_counts TEXT NOT NULL DEFAULT '{}'",
+      ].map((col) => `ALTER TABLE cloud_step_metrics ADD COLUMN ${col}`),
+      // Stale open findings are read in id order during analysis; this index keeps each page a range read.
+      `CREATE INDEX IF NOT EXISTS cloud_findings_open ON cloud_findings (connection_id, state, id)`,
+      // At most one active scan per connection, enforced by the database so two concurrent start requests cannot both
+      // pass the application check. Older duplicates (impossible to create from now on) are closed first.
+      `UPDATE cloud_scans SET status = 'failed', phase = 'done', error = 'superseded', finished_at = COALESCE(finished_at, created_at)
+         WHERE status IN ('queued', 'running') AND id NOT IN (SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY connection_id ORDER BY created_at DESC) AS rn FROM cloud_scans WHERE status IN ('queued', 'running')) WHERE rn = 1)`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS cloud_scans_one_active ON cloud_scans (connection_id) WHERE status IN ('queued', 'running')`,
+    ],
+  },
 ]
 
 /** Applies pending migrations in order and records them in schema_migrations. */

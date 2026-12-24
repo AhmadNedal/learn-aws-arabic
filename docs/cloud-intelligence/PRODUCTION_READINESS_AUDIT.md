@@ -44,7 +44,25 @@ The implementation is functionally complete and passes all local checks. It is *
 
 ### High
 
-1. **Cloudflare limits are measured locally only.** See LOAD_TEST_RESULTS.md. Workers Free is not viable. Memory sets the default inventory cap of 5,000. CPU accounting on Cloudflare has not been measured.
+1. **Cloudflare limits are measured locally only.** See LOAD_TEST_RESULTS.md. Workers Free is not viable. CPU time and memory have not been observed on Cloudflare; `scripts/cloudflare-validation.ts` and PILOT_CHECKLIST.md define how to measure them. The default inventory cap stays 5,000 until then, although the pipeline no longer needs it for memory in Node.js.
+2. **Secret-bearing APIs enabled by default (owner decision).** API Gateway `GetStages` (v1, v2), CloudFront `ListDistributions` and EventBridge `ListTargetsByRule` can return stage variables, origin header values and literal payloads. They are scrubbed on receipt and covered by canaries, but the values reach Worker memory. The alternative is to move them behind the opt-in `workload` profile (less default inventory). Unchanged pending the owner's choice; see SECURITY_ARCHITECTURE.md 8.3.
+
+### Resolved by the pre-pilot hardening (2026-12-24, second pass)
+
+| # | Severity | Area | Issue | Fix | Test |
+| --- | --- | --- | --- | --- | --- |
+| P1 | High | Memory | The analysis step held every rule result, every existing finding and every upsert JSON chunk at once: 184 MB heap growth at 20,000 resources (above the 128 MB isolate). | Streaming evaluation into accumulators, SQL-side lifecycle per chunk, paged stale-finding reads, chunked writes by count and size, paged inventory reads. | bounded (equivalence with the materializing reference over four scans; bounded reads) |
+| P2 | High | Memory | Collection held all SDK pages and wrote a stage in one batch; several EC2 lists were requested without `MaxResults`. | Page-by-page normalization (`forEachPage`), `MaxResults` on every EC2 network list, 500-row persistence chunks with their change events, chunked removal reconciliation. | bounded (interrupted persistence and removal resume without lost or duplicate events) |
+| P3 | Medium | Consistency | Delete-then-insert of relationships could leave a stage without edges if interrupted. | Mark and sweep: upsert with scan ID, sweep only after a complete stage. | bounded |
+| P4 | Medium | Concurrency | Two simultaneous start requests could both pass the active-scan check. | Partial unique index, one active scan per connection; constraint error becomes 409. | pilot (concurrent starts) |
+| P5 | Medium | Accounting | Step metrics kept only the last execution and did not count STS; the proxy saw 102 requests where the application counted 52. | Classified per-step accounting (operations, pages, STS, HTTP attempts, retries, throttling, errors, cancellations, per-operation counts) accumulated over every execution, including failed ones; per-scan totals and per-step rows in the API; D1 rows read and written from D1 meta. | accounting (local HTTP server, real SDK retry loop); load harness reconciles with the proxy in every run |
+| P6 | Medium | CPU | Cross-resource rules used linear scans (O(n x m)). | Lazy indexes and memoized sets with identical results. | bounded (indexed equals linear) |
+| P7 | Low | Audit | No exact inventory of AWS APIs, their sensitivity and their IAM boundary. | `api-inventory.ts`, generated AWS_API_INVENTORY.md, static command coverage, IAM evaluation over four profile sets. | permissions-audit |
+| P8 | Low | Canaries | Canary coverage lacked drift before/after values, resource detail views, ECS `environmentFiles`, EventBridge `InputTransformer` and query parameters, SNS SMS and HTTPS endpoints. | Added. | hardening |
+
+Remaining after this pass: the analysis still materializes the whole inventory once (cross-resource rules); each collector's
+normalized output accumulates for its region; the architecture endpoint loads the whole inventory per request; analysis now uses
+more D1 rows read (lifecycle joins) and in workerd at 5,000 resources took 0.8 s instead of 0.5 s (LOAD_TEST_RESULTS.md).
 
 ### Resolved by the hardening (2026-12-24)
 
@@ -79,6 +97,9 @@ The implementation is functionally complete and passes all local checks. It is *
 | No commits, pushes or deployments | Met |
 
 ## 5. Verification classes
+
+See IMPLEMENTATION_STATUS.md for the per-feature classification (verified locally, with workerd, with moto, on Cloudflare,
+against AWS, not yet verified). Summary as of the pre-pilot pass:
 
 - **Verified locally in the real runtime:** Worker in `workerd` (wrangler dev), local D1, the local Workflows runtime, the real AWS SDK over HTTP to moto, and the Chromium UI journey.
 - **Emulator-tested only:** collector response parsing against moto, which does not enforce IAM, trust policies or ExternalId.

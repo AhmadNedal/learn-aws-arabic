@@ -167,7 +167,7 @@ export const costRules: Rule[] = [
     evaluate(i, ctx) {
       if (str(i, 'state') !== 'stopped') return na()
       const vols = list(i, 'volumeIds')
-        .map((id) => ctx.byType('ec2.volume').find((v) => v.nativeId === id))
+        .map((id) => (typeof id === 'string' ? ctx.byNativeId('ec2.volume', id) : undefined))
         .filter(Boolean) as CloudResource[]
       const monthly = vols.reduce((n, v) => n + (ebsMonthly({ volumeType: str(v, 'volumeType') ?? '', sizeGiB: num(v, 'sizeGiB') ?? 0, iops: num(v, 'iops'), throughput: num(v, 'throughput') }) ?? 0), 0)
       if (!vols.length) return review([ev('state', 'stopped')])

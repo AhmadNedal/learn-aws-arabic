@@ -1,6 +1,6 @@
 # Sahaba Cloud Intelligence: Implementation Status
 
-Last updated: 2026-12-24 (after the production-readiness audit and the security and scalability hardening; see PRODUCTION_READINESS_AUDIT.md and LOAD_TEST_RESULTS.md). Everything below is uncommitted work in the local working tree. Nothing has been deployed, and no real AWS account was used.
+Last updated: 2026-12-24 (after the pre-pilot hardening pass; see PRODUCTION_READINESS_AUDIT.md, LOAD_TEST_RESULTS.md and PILOT_CHECKLIST.md). The earlier work is in commit 3b69c2e; this pass is uncommitted in the working tree. Nothing has been deployed, and no real AWS account was used.
 
 Test levels used in this document:
 
@@ -36,7 +36,12 @@ Test levels used in this document:
 | H | Sensitive metadata: opt-in `workload` profile, explicit Deny otherwise, response scrubbing, persistence guard | Completed and Tested | Mocked integration (canary test) | Local: scans without the profile make no secret-bearing calls | Live check with the profile on a test account | Real AWS account |
 | H | Idempotent steps (unique constraints, recomputed progress, guarded status transitions) | Completed and Tested | Mocked integration (repeated and failing steps) + load harness (0 duplicates) | Local | None | None |
 | H | Cancellation (flag, Workflow termination, in-step polling with abort, nothing persisted from a cancelled stage) | Completed and Tested | Mocked integration | Local Workflows runtime (one cancellation) | Cloudflare run | Cloudflare deployment |
-| H | Step instrumentation and load / stress harness | Completed and Tested | Load harness at 100, 1,000, 5,000 and 20,000 resources | Node.js + moto; 1,000 also in workerd | Measurements on the target Cloudflare plan | Cloudflare plan |
+| H | Step instrumentation and load / stress harness | Completed and Tested | Load harness at 100, 1,000, 5,000 and 20,000 resources | Node.js + moto; 1,000 and 5,000 also in workerd | Measurements on the target Cloudflare plan | Cloudflare plan |
+| P | Bounded memory: page-by-page collection, chunked persistence and removal, paged inventory reads, streaming analysis, SQL-side finding lifecycle, indexed cross-resource lookups | Completed and Tested | Mocked integration (equivalence with the materializing reference, bounded reads, interrupted persistence) + load harness with heap caps | Node.js + moto (20,000 resources under a 96 MB old-space cap); workerd at 1,000 and 5,000 | Memory on Cloudflare | Cloudflare deployment |
+| P | Request accounting: logical operations, pages, STS, HTTP attempts, retries, throttling, errors, cancellations, per operation, across executions | Completed and Tested | Local HTTP server with the real SDK retry loop; mocked integration | Node.js + moto: equals the proxy count in every run; workerd | Comparison with CloudTrail in the pilot | Real AWS account |
+| P | AWS API inventory, generated AWS_API_INVENTORY.md, IAM policy evaluation, workload-API exclusion, expanded canaries | Completed and Tested | Static analysis + mocked integration | n/a | Live CloudTrail check that only inventory APIs are called | Real AWS account |
+| P | One active scan per connection (database constraint) | Completed and Tested | Mocked integration (simultaneous starts) | Local | None | None |
+| P | Runtime validation procedure (`scripts/cloudflare-validation.ts`) and pilot checklist | Completed (procedure) | Executed against workerd only | workerd | Run against a deployed test Worker and a test AWS account | Owner approval, Workers Paid test environment |
 
 ## External validation still required (owner action)
 
@@ -49,10 +54,11 @@ Test levels used in this document:
 
 ## Verification classes
 
-| Class | Meaning | Examples |
+| Class | Meaning | What is in it |
 | --- | --- | --- |
-| Verified locally in the real runtime | Ran in `workerd` with the real AWS SDK over HTTP | STS chain, EC2, S3, IAM, SQS, DynamoDB, EventBridge, Config, CloudTrail collectors against moto; Workflow execution; D1 migrations; UI journey in Chromium |
-| Emulator-tested only | Behavior depends on moto fidelity | Every collector response shape; moto does not enforce trust policies, ExternalId or IAM permissions |
-| Mocked only | AWS calls replaced by `aws-sdk-client-mock` | ExternalId rejection, account mismatch, Cost Explorer, CloudWatch metrics, S3 account-level Block Public Access, IAM group admin detection, request budget, response scrubbing of secret-bearing APIs, advisor model calls |
-| Measured locally | Real SDK over HTTP to moto, Node.js or workerd | SDK retries under injected 503s, scan duration, AWS requests, D1 queries, payload sizes, heap growth (LOAD_TEST_RESULTS.md) |
-| Unverified in production | Not run anywhere real | Real AWS accounts, real Cloudflare limits (CPU, subrequests, memory), real Anthropic answers |
+| Verified locally | Node.js: Vitest with mocked SDK clients (`aws-sdk-client-mock`), the node:sqlite D1 adapter, static analysis, and a local HTTP server driving the real SDK v3 retry loop | ExternalId acceptance and rejection, account mismatch, missing permissions, partial regional failure, throttling and retry exhaustion, pagination and page caps, cancellation during collection, between steps and during persistence, repeated and failing step executions, concurrent starts, account isolation, scan history consistency, canaries over every output path, API inventory and IAM policy evaluation, request classification, bounded reads, equivalence of streaming analysis, Cost Explorer, CloudWatch metrics, advisor validation |
+| Verified with workerd | `wrangler dev`: the real Worker in workerd, local D1 (miniflare), the local Workflows runtime, real SDK over HTTP to moto | Full scans at 1,000 and 5,000 resources through `SCAN_WORKFLOW`; D1 rows read and written; request accounting; cancellations during collection; XML parsing in the runtime; UI journey in Chromium (Playwright). CPU time and per-isolate memory are not observable locally |
+| Verified with Moto | Real SDK over HTTP to moto (Node.js load harness or workerd) | Collector response parsing for every collector moto supports (AWS Backup excepted); SDK retries under injected 503 and 429; scans up to 20,000 resources; heap caps; accounting reconciled with a proxy. Moto does not enforce IAM, trust policies or ExternalId, ignores `MaxResults` for some APIs, and pages DescribeInstances by reservation |
+| Verified on actual Cloudflare | Deployed Worker | **Nothing yet** |
+| Verified against actual AWS | Real AWS account | **Nothing yet** |
+| Not yet verified | Needs the pilot or later | CPU time, memory and limits on the target plan; real API response shapes; ExternalId enforcement by real STS; CloudTrail agreement with the accounting; Cost Explorer and CloudWatch on real data; Anthropic answer quality |

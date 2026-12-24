@@ -13,7 +13,7 @@ import { collectorById, collectorsFor, DEFAULT_REGIONS, HOME_REGION } from './co
 import { audit, awsErrorName, classifyAwsError, CloudError, type CloudEnv, log, newId } from './core.ts'
 import { getConnection, getConnectionById } from './connections.ts'
 import { persistStage, reconcileRemovals, loadResources } from './inventory.ts'
-import { collectCosts, collectMetrics } from './telemetry.ts'
+import { collectCosts, collectMetrics, METRIC_TYPES } from './telemetry.ts'
 
 export interface StepRunner {
   do<T>(name: string, fn: () => Promise<T>): Promise<T>
@@ -22,7 +22,11 @@ export interface StepRunner {
 export const inlineRunner: StepRunner = { do: (_name, fn) => fn() }
 
 const COLLECTOR_TIMEOUT_MS = 120_000
-/** Measured: about 35 MB peak heap growth at 5,000 resources and about 140 MB at 20,000 (LOAD_TEST_RESULTS.md); Workers isolates have 128 MB. */
+/**
+ * Default inventory cap per connection. With bounded persistence and streaming analysis a 20,000-resource scan completes in
+ * Node.js under a 96 MB old-space cap (LOAD_TEST_RESULTS.md), but memory on Cloudflare has not been measured, and an isolate's
+ * 128 MB is shared by every request it serves. The cap stays at 5,000 until the pilot measures the real runtime.
+ */
 export const DEFAULT_MAX_RESOURCES = 5_000
 const KEEP_SCANS = 50
 const CHANGE_RETENTION_MS = 180 * 86_400_000
@@ -87,10 +91,16 @@ export async function startScan(env: CloudEnv, exec: ExecutionContextLike | null
   if (active) throw new CloudError('scan_in_progress', 409)
   const id = newId()
   const regions = c.regions.length ? c.regions : DEFAULT_REGIONS
-  await db
-    .prepare("INSERT INTO cloud_scans (id, connection_id, status, phase, regions, requested_by, created_at) VALUES (?, ?, 'queued', 'queued', ?, ?, ?)")
-    .bind(id, connectionId, JSON.stringify(regions), userId, now)
-    .run()
+  try {
+    await db
+      .prepare("INSERT INTO cloud_scans (id, connection_id, status, phase, regions, requested_by, created_at) VALUES (?, ?, 'queued', 'queued', ?, ?, ?)")
+      .bind(id, connectionId, JSON.stringify(regions), userId, now)
+      .run()
+  } catch (err) {
+    // The partial unique index cloud_scans_one_active rejects a second active scan that raced past the check above.
+    if (/UNIQUE|constraint/i.test(String((err as Error)?.message))) throw new CloudError('scan_in_progress', 409)
+    throw err
+  }
   await audit(db, userId, 'scan_started', 'success', connectionId, id)
   if (env.SCAN_WORKFLOW) {
     try {
@@ -159,13 +169,15 @@ export async function listScans(db: D1Database, userId: string, connectionId: st
 
 const sessions = new Map<string, CustomerSession>()
 
-async function session(env: CloudEnv, connectionId: string, roleArn: string, externalId: string, scanId: string) {
+async function session(env: CloudEnv, connectionId: string, roleArn: string, externalId: string, scanId: string, budget: RequestBudget) {
   // Keyed by connection, role and ExternalId so a re-validated connection never reuses credentials of its previous role.
   const key = `${connectionId}|${roleArn}|${externalId}`
   const s = sessions.get(key)
   const exp = s?.credentials.expiration ? new Date(s.credentials.expiration).getTime() : 0
   if (s && exp - Date.now() > 240_000) return s
-  const fresh = await assumeCustomerRole(env, roleArn, externalId, `sahaba-scan-${scanId.slice(0, 8)}`)
+  // A cache miss costs up to three STS requests (broker AssumeRole, customer AssumeRole, GetCallerIdentity), counted in the
+  // step's accounting. Workflow steps may run in fresh isolates, where the cache is empty.
+  const fresh = await assumeCustomerRole(env, roleArn, externalId, `sahaba-scan-${scanId.slice(0, 8)}`, budget)
   sessions.set(key, fresh)
   return fresh
 }
@@ -229,32 +241,165 @@ export interface StepMeasure {
 }
 
 /**
- * Runs one step with a counting D1 wrapper and a request budget, then records duration, AWS requests, D1 queries and
- * payload sizes in cloud_step_metrics (upsert keyed by scan and step, so retries overwrite instead of duplicating).
+ * Runs one step with a counting D1 wrapper and a request budget, then records duration, AWS request accounting,
+ * D1 queries, D1 rows read and written (where the platform reports them) and payload sizes in cloud_step_metrics.
+ * Keyed by scan and step: the plain columns describe the last execution, while `executions` and the total_* columns
+ * accumulate over every execution, so retried and replayed steps are fully accounted for.
+ * The metrics write itself is one D1 statement per execution and makes no AWS request.
  */
 async function measured<T>(env: CloudEnv, scanId: string, name: string, fn: (m: StepMeasure) => Promise<T>): Promise<T> {
-  const counters: DbCounters = { queries: 0, maxParamBytes: 0 }
+  const counters: DbCounters = { queries: 0, maxParamBytes: 0, rowsRead: null, rowsWritten: null, maxRowsReturned: 0 }
   const budget = requestBudgetFor(env)
   const started = Date.now()
-  const result = await fn({ env: { ...env, DB: countingDb(env.DB, counters) }, budget })
-  const resultBytes = JSON.stringify(result ?? null).length
-  const metrics = { step: name, durationMs: Date.now() - started, awsRequests: budget.used, d1Queries: counters.queries, maxParamBytes: counters.maxParamBytes, resultBytes }
-  log.info('scan_step', { scanId, ...metrics })
+  let result: T | undefined
+  let threw = false
   try {
-    await env.DB.prepare('INSERT OR REPLACE INTO cloud_step_metrics (scan_id, step, duration_ms, aws_requests, d1_queries, max_param_bytes, result_bytes, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .bind(scanId, name, metrics.durationMs, metrics.awsRequests, metrics.d1Queries, metrics.maxParamBytes, resultBytes, Date.now())
+    result = await fn({ env: { ...env, DB: countingDb(env.DB, counters) }, budget })
+    return result
+  } catch (err) {
+    threw = true
+    throw err
+  } finally {
+    // Recorded for failed executions too, so requests made by an execution that the Workflow later retries are counted.
+    await recordStep(env, scanId, name, budget, counters, started, threw ? -1 : JSON.stringify(result ?? null).length)
+  }
+}
+
+async function recordStep(env: CloudEnv, scanId: string, name: string, budget: RequestBudget, counters: DbCounters, started: number, resultBytes: number) {
+  const r = budget.stats
+  const metrics = {
+    step: name,
+    durationMs: Date.now() - started,
+    awsRequests: budget.used,
+    operations: r.operations,
+    paginated: r.paginatedOperations,
+    stsOperations: r.stsOperations,
+    httpAttempts: r.httpAttempts,
+    retries: r.retries,
+    throttled: r.throttled,
+    serverErrors: r.serverErrors,
+    clientErrors: r.clientErrors,
+    networkErrors: r.networkErrors,
+    cancelledRequests: r.cancelled,
+    d1Queries: counters.queries,
+    rowsRead: counters.rowsRead,
+    rowsWritten: counters.rowsWritten,
+    maxParamBytes: counters.maxParamBytes,
+    resultBytes,
+  }
+  log.info('scan_step', { scanId, ...metrics, failed: resultBytes < 0 })
+  try {
+    await env.DB.prepare(
+      `INSERT INTO cloud_step_metrics (scan_id, step, duration_ms, aws_requests, d1_queries, max_param_bytes, result_bytes, recorded_at, executions, operations, paginated_operations, sts_operations,
+         http_attempts, retries, throttled, server_errors, client_errors, network_errors, cancelled_requests, total_http_attempts, total_sts_attempts, rows_read, rows_written, operation_counts)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?12, ?19, ?20, ?21, ?22)
+       ON CONFLICT (scan_id, step) DO UPDATE SET duration_ms = excluded.duration_ms, aws_requests = excluded.aws_requests, d1_queries = excluded.d1_queries, max_param_bytes = excluded.max_param_bytes,
+         result_bytes = excluded.result_bytes, recorded_at = excluded.recorded_at, executions = executions + 1, operations = excluded.operations, paginated_operations = excluded.paginated_operations,
+         sts_operations = excluded.sts_operations, http_attempts = excluded.http_attempts, retries = excluded.retries, throttled = excluded.throttled, server_errors = excluded.server_errors,
+         client_errors = excluded.client_errors, network_errors = excluded.network_errors, cancelled_requests = excluded.cancelled_requests,
+         total_http_attempts = total_http_attempts + excluded.total_http_attempts, total_sts_attempts = total_sts_attempts + excluded.total_sts_attempts,
+         rows_read = excluded.rows_read, rows_written = excluded.rows_written, operation_counts = excluded.operation_counts`,
+    )
+      .bind(
+        scanId,
+        name,
+        metrics.durationMs,
+        metrics.awsRequests,
+        metrics.d1Queries,
+        metrics.maxParamBytes,
+        resultBytes,
+        Date.now(),
+        r.operations,
+        r.paginatedOperations,
+        r.stsOperations,
+        r.httpAttempts,
+        r.retries,
+        r.throttled,
+        r.serverErrors,
+        r.clientErrors,
+        r.networkErrors,
+        r.cancelled,
+        r.stsAttempts,
+        counters.rowsRead,
+        counters.rowsWritten,
+        JSON.stringify(r.byOperation),
+      )
       .run()
   } catch {
     // The scan row can be deleted while a step runs (disconnect); metrics are best effort.
   }
-  return result
+}
+
+/** Per-step metrics of one scan, in execution order. Counts only: no payloads, operation names at most. */
+export async function scanSteps(db: D1Database, scanId: string) {
+  const rows = await db
+    .prepare(
+      `SELECT step, duration_ms, executions, operations, paginated_operations, sts_operations, http_attempts, total_http_attempts, retries, throttled, server_errors, client_errors, network_errors,
+         cancelled_requests, d1_queries, rows_read, rows_written, max_param_bytes, result_bytes, recorded_at FROM cloud_step_metrics WHERE scan_id = ? ORDER BY recorded_at, step`,
+    )
+    .bind(scanId)
+    .all<Record<string, number | string | null>>()
+  return rows.results.map((r) => ({
+    step: String(r.step),
+    durationMs: Number(r.duration_ms),
+    executions: Number(r.executions),
+    operations: Number(r.operations),
+    paginatedOperations: Number(r.paginated_operations),
+    stsOperations: Number(r.sts_operations),
+    httpAttempts: Number(r.http_attempts),
+    httpAttemptsAllExecutions: Number(r.total_http_attempts),
+    retries: Number(r.retries),
+    throttled: Number(r.throttled),
+    serverErrors: Number(r.server_errors),
+    clientErrors: Number(r.client_errors),
+    networkErrors: Number(r.network_errors),
+    cancelledRequests: Number(r.cancelled_requests),
+    d1Queries: Number(r.d1_queries),
+    d1RowsRead: r.rows_read === null ? null : Number(r.rows_read),
+    d1RowsWritten: r.rows_written === null ? null : Number(r.rows_written),
+    maxParamBytes: Number(r.max_param_bytes),
+    resultBytes: Number(r.result_bytes),
+    recordedAt: Number(r.recorded_at),
+  }))
+}
+
+/** Per-scan request accounting, summed over every step and every execution of each step. */
+export async function scanAccounting(db: D1Database, scanId: string) {
+  const r = await db
+    .prepare(
+      `SELECT COUNT(*) AS steps, SUM(executions) AS executions, SUM(operations) AS operations, SUM(paginated_operations) AS paginated, SUM(sts_operations) AS sts_operations,
+         SUM(http_attempts) AS http_last, SUM(total_http_attempts) AS http_total, SUM(total_sts_attempts) AS sts_total, SUM(retries) AS retries, SUM(throttled) AS throttled,
+         SUM(server_errors) AS server_errors, SUM(client_errors) AS client_errors, SUM(network_errors) AS network_errors, SUM(cancelled_requests) AS cancelled,
+         SUM(d1_queries) AS d1_queries, SUM(rows_read) AS rows_read, SUM(rows_written) AS rows_written, MAX(duration_ms) AS max_step_ms, SUM(duration_ms) AS total_step_ms
+       FROM cloud_step_metrics WHERE scan_id = ?`,
+    )
+    .bind(scanId)
+    .first<Record<string, number | null>>()
+  const n = (k: string) => Number(r?.[k] ?? 0)
+  return {
+    steps: n('steps'),
+    stepExecutions: n('executions'),
+    logicalOperations: n('operations'),
+    paginatedOperations: n('paginated'),
+    stsOperations: n('sts_operations'),
+    httpRequests: { total: n('http_total'), sts: n('sts_total'), service: n('http_total') - n('sts_total'), lastExecutions: n('http_last') },
+    retries: n('retries'),
+    throttled: n('throttled'),
+    serverErrors: n('server_errors'),
+    clientErrors: n('client_errors'),
+    networkErrors: n('network_errors'),
+    cancelledRequests: n('cancelled'),
+    d1: { queries: n('d1_queries'), rowsRead: r?.rows_read ?? null, rowsWritten: r?.rows_written ?? null },
+    maxStepMs: n('max_step_ms'),
+    totalStepMs: n('total_step_ms'),
+  }
 }
 
 export async function runScan(env: CloudEnv, scanId: string, step: StepRunner) {
   const db = env.DB
 
   const plan = await step.do('plan', () =>
-    measured(env, scanId, 'plan', async ({ env: e }): Promise<Plan | null> => {
+    measured(env, scanId, 'plan', async ({ env: e, budget }): Promise<Plan | null> => {
       const d = e.DB
       const scan = await d.prepare('SELECT * FROM cloud_scans WHERE id = ?').bind(scanId).first<ScanRow>()
       // 'running' is accepted so that a retried plan step continues the same scan instead of stranding it.
@@ -266,7 +411,7 @@ export async function runScan(env: CloudEnv, scanId: string, step: StepRunner) {
       }
       await d.prepare("UPDATE cloud_scans SET status = 'running', phase = 'planning', started_at = COALESCE(started_at, ?) WHERE id = ? AND status IN ('queued', 'running')").bind(Date.now(), scanId).run()
       try {
-        await session(e, c.id, c.roleArn, c.externalId, scanId)
+        await session(e, c.id, c.roleArn, c.externalId, scanId, budget)
       } catch (err) {
         const code = err instanceof CloudError ? err.code : 'aws_error'
         await finish(d, scanId, 'failed', code)
@@ -338,8 +483,9 @@ export async function runScan(env: CloudEnv, scanId: string, step: StepRunner) {
           if (await cancelled(e.DB, scanId)) return null
           await setPhase(e.DB, scanId, 'metrics')
           try {
-            const s = await session(e, plan.connectionId, plan.roleArn, plan.externalId, scanId)
-            const resources = (await loadResources(e.DB, plan.connectionId, plan.accountId)).filter((r) => r.region === region)
+            const s = await session(e, plan.connectionId, plan.roleArn, plan.externalId, scanId, budget)
+            // Only this region's resources of types that have metric definitions are read.
+            const resources = await loadResources(e.DB, plan.connectionId, plan.accountId, { region, types: METRIC_TYPES })
             return await collectMetrics(e.DB, plan.connectionId, collectorContext(e, s, region, budget), resources)
           } catch (err) {
             log.warn('metrics_failed', { region, error: awsErrorName(err) })
@@ -361,7 +507,7 @@ export async function runScan(env: CloudEnv, scanId: string, step: StepRunner) {
       measured(env, scanId, 'costs', async ({ env: e, budget }) => {
         await setPhase(e.DB, scanId, 'costs')
         try {
-          const s = await session(e, plan.connectionId, plan.roleArn, plan.externalId, scanId)
+          const s = await session(e, plan.connectionId, plan.roleArn, plan.externalId, scanId, budget)
           return await collectCosts(e.DB, plan.connectionId, collectorContext(e, s, HOME_REGION, budget))
         } catch (err) {
           log.warn('costs_failed', { error: awsErrorName(err) })
@@ -413,6 +559,9 @@ export async function runScan(env: CloudEnv, scanId: string, step: StepRunner) {
         .bind(count?.n ?? 0, analysis.findings, scanId)
         .run()
       await finish(d, scanId, status, status === 'failed' ? (failed ? 'all_collectors_failed' : 'no_data_collected') : null)
+      // One summary line per scan: counts only, no payloads or credentials. Earlier steps are complete at this point.
+      const acc = await scanAccounting(d, scanId)
+      log.info('scan_requests', { scanId, status, ...acc.httpRequests, operations: acc.logicalOperations, retries: acc.retries, throttled: acc.throttled, executions: acc.stepExecutions })
       // Retention: keep the latest scans (stages, rule stats and step metrics cascade) and six months of change events.
       await d.batch([
         d
@@ -445,7 +594,7 @@ async function collectStage({ env, budget }: StepMeasure, plan: Plan, scanId: st
     Number(env.CLOUD_CANCEL_POLL_MS) > 0 ? Number(env.CLOUD_CANCEL_POLL_MS) : CANCEL_POLL_MS,
   )
   try {
-    const s = await session(env, plan.connectionId, plan.roleArn, plan.externalId, scanId)
+    const s = await session(env, plan.connectionId, plan.roleArn, plan.externalId, scanId, budget)
     const ctx = collectorContext(env, s, region === 'global' ? HOME_REGION : region, budget)
     const out = await withTimeout(collector.run(ctx), COLLECTOR_TIMEOUT_MS)
     if (budget.cancelled) throw Object.assign(new Error('cancelled'), { name: 'ScanCancelled' })

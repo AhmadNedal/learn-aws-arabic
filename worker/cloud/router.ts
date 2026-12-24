@@ -16,7 +16,7 @@ import { createConnection, disconnectConnection, getConnection, listConnections,
 import { audit, CloudError, type CloudEnv, log } from './core.ts'
 import { loadRelationships, loadResources, toStoredResource } from './inventory.ts'
 import { PROFILE_DESCRIPTIONS, ROLE_NAME, TEMPLATE_VERSION } from './permissions.ts'
-import { cancelScan, getScanForUser, listScans, publicScan, scanStages, startScan, type ExecutionContextLike } from './scan.ts'
+import { cancelScan, getScanForUser, listScans, publicScan, scanAccounting, scanStages, scanSteps, startScan, type ExecutionContextLike } from './scan.ts'
 import { loadCostMeta, loadCosts } from './telemetry.ts'
 
 async function body<T>(request: Request, schema: z.ZodType<T>): Promise<T> {
@@ -84,7 +84,7 @@ async function route(path: string, request: Request, env: CloudEnv, user: User, 
     if (!ID.test(parts[1])) throw new CloudError('not_found', 404)
     if (parts.length === 2 && m === 'GET') {
       const row = await getScanForUser(db, user.id, parts[1])
-      return json({ scan: publicScan(row), stages: await scanStages(db, row.id) })
+      return json({ scan: publicScan(row), stages: await scanStages(db, row.id), requests: await scanAccounting(db, row.id), steps: await scanSteps(db, row.id) })
     }
     if (parts[2] === 'cancel' && m === 'POST') {
       await cancelScan(env, user.id, parts[1])

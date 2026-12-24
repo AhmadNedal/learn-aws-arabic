@@ -2,7 +2,7 @@
  * Disaster recovery scenarios and the Well-Architected pillar assessment.
  * DR results describe what the collected configuration supports; recovery figures cite documented AWS behavior, not measurements.
  */
-import { categoryScores, grade, PILLARS, pillarOf, rulesEvaluated, scoreResults, type CategoryScore } from './engine.ts'
+import { categoryScores, grade, PILLARS, pillarOf, ScoreAccumulator, type CategoryScore } from './engine.ts'
 import type { CloudResource } from './model.ts'
 import type { RuleResult, WaPillar } from './rules/types.ts'
 
@@ -154,25 +154,41 @@ export interface WaAssessment {
   rulesEvaluated: number
 }
 
-export function assessWellArchitected(results: RuleResult[]): WaAssessment {
-  const pillars = PILLARS.map((pillar) => {
-    const inPillar = (r: RuleResult) => pillarOf(r.ruleId) === pillar
-    const score = scoreResults(results, inPillar)
-    const risks = new Map<string, { failed: number; severity: string }>()
-    for (const r of results.filter((x) => inPillar(x) && (x.status === 'failed' || x.status === 'needs_review'))) {
-      const e = risks.get(r.ruleId) ?? { failed: 0, severity: r.severity }
-      e.failed++
-      risks.set(r.ruleId, e)
-    }
+/** Incremental Well-Architected assessment: memory grows with the number of rules, not with results. */
+export class WaAccumulator {
+  private score = new Map<WaPillar, ScoreAccumulator>(PILLARS.map((p) => [p, new ScoreAccumulator()]))
+  private risks = new Map<WaPillar, Map<string, { failed: number; severity: string }>>(PILLARS.map((p) => [p, new Map()]))
+  private evaluated = new Set<string>()
+  add(r: Pick<RuleResult, 'ruleId' | 'status' | 'severity'>) {
+    const pillar = pillarOf(r.ruleId)
+    this.score.get(pillar)?.add(r)
+    if (r.status === 'passed' || r.status === 'failed' || r.status === 'needs_review') this.evaluated.add(r.ruleId)
+    if (r.status !== 'failed' && r.status !== 'needs_review') return
+    const m = this.risks.get(pillar)
+    if (!m) return
+    const e = m.get(r.ruleId) ?? { failed: 0, severity: r.severity }
+    e.failed++
+    m.set(r.ruleId, e)
+  }
+  result(): WaAssessment {
     const order = { critical: 0, high: 1, medium: 2, low: 3, informational: 4 } as Record<string, number>
-    const topRisks = [...risks.entries()]
-      .map(([ruleId, v]) => ({ ruleId, ...v }))
-      .sort((a, b) => order[a.severity] - order[b.severity] || b.failed - a.failed)
-      .slice(0, 5)
-    return { pillar, score, grade: grade(score.score), topRisks }
-  })
-  const scored = pillars.filter((p) => p.score.score !== null)
-  return { pillars, overall: scored.length ? Math.round(scored.reduce((a, p) => a + p.score.score!, 0) / scored.length) : null, rulesEvaluated: rulesEvaluated(results) }
+    const pillars = PILLARS.map((pillar) => {
+      const score = this.score.get(pillar)!.result()
+      const topRisks = [...this.risks.get(pillar)!.entries()]
+        .map(([ruleId, v]) => ({ ruleId, ...v }))
+        .sort((a, b) => order[a.severity] - order[b.severity] || b.failed - a.failed)
+        .slice(0, 5)
+      return { pillar, score, grade: grade(score.score), topRisks }
+    })
+    const scored = pillars.filter((p) => p.score.score !== null)
+    return { pillars, overall: scored.length ? Math.round(scored.reduce((a, p) => a + p.score.score!, 0) / scored.length) : null, rulesEvaluated: this.evaluated.size }
+  }
+}
+
+export function assessWellArchitected(results: Pick<RuleResult, 'ruleId' | 'status' | 'severity'>[]): WaAssessment {
+  const acc = new WaAccumulator()
+  for (const r of results) acc.add(r)
+  return acc.result()
 }
 
 export { categoryScores }
