@@ -1,0 +1,881 @@
+{
+  "generatedAt": "2026-12-24T15:56:45.257Z",
+  "node": "v22.23.5",
+  "faultRate": 0.02,
+  "results": [
+    {
+      "size": 100,
+      "seeded": {
+        "instances": 25,
+        "volumes": 20,
+        "groups": 20,
+        "subnets": 10
+      },
+      "seedMs": 337,
+      "firstScan": {
+        "scanId": "fe43c3c2-7e19-4abb-8a45-dd6fd9596610",
+        "status": "partial",
+        "error": null,
+        "resources": 119,
+        "findings": 225,
+        "progress": "24/24",
+        "stageStatus": {
+          "failed": 1,
+          "succeeded": 23
+        },
+        "wallMs": 500,
+        "awsRequestsCounted": 52,
+        "httpRequestsSeenByProxy": 54,
+        "injectedFaults": 2,
+        "responseBytes": 130335,
+        "d1Queries": 156,
+        "maxStepMs": 92,
+        "maxStepAwsRequests": 10,
+        "maxStepD1Queries": 15,
+        "maxBoundParamBytes": 115641,
+        "maxStepResultBytes": 1336,
+        "maxSnapshotBytes": 7708,
+        "peakHeapDeltaMb": 8.6,
+        "peakRssMb": 245.4,
+        "duplicates": 0,
+        "slowestSteps": [
+          {
+            "step": "collect:us-east-1:ec2-compute",
+            "duration_ms": 92,
+            "aws_requests": 4,
+            "d1_queries": 7,
+            "max_param_bytes": 48936,
+            "result_bytes": 51
+          },
+          {
+            "step": "collect:us-east-1:ec2-network",
+            "duration_ms": 80,
+            "aws_requests": 10,
+            "d1_queries": 7,
+            "max_param_bytes": 25264,
+            "result_bytes": 51
+          },
+          {
+            "step": "collect:us-east-1:sns",
+            "duration_ms": 48,
+            "aws_requests": 3,
+            "d1_queries": 5,
+            "max_param_bytes": 36,
+            "result_bytes": 50
+          },
+          {
+            "step": "plan",
+            "duration_ms": 24,
+            "aws_requests": 0,
+            "d1_queries": 5,
+            "max_param_bytes": 36,
+            "result_bytes": 1336
+          },
+          {
+            "step": "collect:global:iam",
+            "duration_ms": 20,
+            "aws_requests": 3,
+            "d1_queries": 6,
+            "max_param_bytes": 456,
+            "result_bytes": 50
+          }
+        ]
+      },
+      "steadyStateScan": {
+        "scanId": "2b5e40c3-a8e9-43b3-bb2d-fc1ad035cdef",
+        "status": "partial",
+        "error": null,
+        "resources": 119,
+        "findings": 225,
+        "progress": "24/24",
+        "stageStatus": {
+          "failed": 1,
+          "succeeded": 23
+        },
+        "wallMs": 424,
+        "awsRequestsCounted": 52,
+        "httpRequestsSeenByProxy": 53,
+        "injectedFaults": 2,
+        "responseBytes": 129290,
+        "d1Queries": 161,
+        "maxStepMs": 89,
+        "maxStepAwsRequests": 10,
+        "maxStepD1Queries": 14,
+        "maxBoundParamBytes": 115641,
+        "maxStepResultBytes": 1335,
+        "maxSnapshotBytes": 7708,
+        "peakHeapDeltaMb": 4.3,
+        "peakRssMb": 247.4,
+        "duplicates": 0,
+        "slowestSteps": [
+          {
+            "step": "collect:us-east-1:ec2-compute",
+            "duration_ms": 89,
+            "aws_requests": 4,
+            "d1_queries": 8,
+            "max_param_bytes": 48936,
+            "result_bytes": 51
+          },
+          {
+            "step": "collect:us-east-1:ec2-network",
+            "duration_ms": 77,
+            "aws_requests": 10,
+            "d1_queries": 8,
+            "max_param_bytes": 25264,
+            "result_bytes": 51
+          },
+          {
+            "step": "collect:us-east-1:cloudwatch",
+            "duration_ms": 59,
+            "aws_requests": 3,
+            "d1_queries": 5,
+            "max_param_bytes": 37,
+            "result_bytes": 50
+          },
+          {
+            "step": "collect:global:iam",
+            "duration_ms": 21,
+            "aws_requests": 4,
+            "d1_queries": 7,
+            "max_param_bytes": 456,
+            "result_bytes": 50
+          },
+          {
+            "step": "collect:us-east-1:backup",
+            "duration_ms": 15,
+            "aws_requests": 3,
+            "d1_queries": 3,
+            "max_param_bytes": 36,
+            "result_bytes": 47
+          }
+        ]
+      },
+      "retriedStepsScan": {
+        "scanId": "17764a4c-b345-4045-8441-17dc88a194ad",
+        "status": "partial",
+        "error": null,
+        "resources": 119,
+        "findings": 225,
+        "progress": "24/24",
+        "stageStatus": {
+          "failed": 1,
+          "succeeded": 23
+        },
+        "wallMs": 641,
+        "awsRequestsCounted": 51,
+        "httpRequestsSeenByProxy": 101,
+        "injectedFaults": 1,
+        "responseBytes": 257046,
+        "d1Queries": 161,
+        "maxStepMs": 91,
+        "maxStepAwsRequests": 10,
+        "maxStepD1Queries": 14,
+        "maxBoundParamBytes": 115641,
+        "maxStepResultBytes": 1335,
+        "maxSnapshotBytes": 7708,
+        "peakHeapDeltaMb": 2.5,
+        "peakRssMb": 249,
+        "duplicates": 0,
+        "slowestSteps": [
+          {
+            "step": "collect:us-east-1:ec2-compute",
+            "duration_ms": 91,
+            "aws_requests": 4,
+            "d1_queries": 8,
+            "max_param_bytes": 48936,
+            "result_bytes": 51
+          },
+          {
+            "step": "collect:us-east-1:ec2-network",
+            "duration_ms": 56,
+            "aws_requests": 10,
+            "d1_queries": 8,
+            "max_param_bytes": 25264,
+            "result_bytes": 51
+          },
+          {
+            "step": "collect:us-east-1:efs",
+            "duration_ms": 32,
+            "aws_requests": 2,
+            "d1_queries": 5,
+            "max_param_bytes": 36,
+            "result_bytes": 50
+          },
+          {
+            "step": "collect:global:iam",
+            "duration_ms": 12,
+            "aws_requests": 3,
+            "d1_queries": 7,
+            "max_param_bytes": 456,
+            "result_bytes": 50
+          },
+          {
+            "step": "collect:us-east-1:elasticache",
+            "duration_ms": 11,
+            "aws_requests": 2,
+            "d1_queries": 5,
+            "max_param_bytes": 55,
+            "result_bytes": 50
+          }
+        ]
+      }
+    },
+    {
+      "size": 1000,
+      "seeded": {
+        "instances": 250,
+        "volumes": 200,
+        "groups": 200,
+        "subnets": 100
+      },
+      "seedMs": 2410,
+      "firstScan": {
+        "scanId": "709aa8d5-f235-48db-9384-34e153956d3d",
+        "status": "partial",
+        "error": null,
+        "resources": 1019,
+        "findings": 2160,
+        "progress": "24/24",
+        "stageStatus": {
+          "failed": 1,
+          "succeeded": 23
+        },
+        "wallMs": 1026,
+        "awsRequestsCounted": 51,
+        "httpRequestsSeenByProxy": 53,
+        "injectedFaults": 1,
+        "responseBytes": 1087782,
+        "d1Queries": 168,
+        "maxStepMs": 557,
+        "maxStepAwsRequests": 10,
+        "maxStepD1Queries": 26,
+        "maxBoundParamBytes": 439685,
+        "maxStepResultBytes": 1336,
+        "maxSnapshotBytes": 71972,
+        "peakHeapDeltaMb": 6.8,
+        "peakRssMb": 254.4,
+        "duplicates": 0,
+        "slowestSteps": [
+          {
+            "step": "collect:us-east-1:ec2-compute",
+            "duration_ms": 557,
+            "aws_requests": 4,
+            "d1_queries": 8,
+            "max_param_bytes": 439685,
+            "result_bytes": 52
+          },
+          {
+            "step": "collect:us-east-1:ec2-network",
+            "duration_ms": 185,
+            "aws_requests": 10,
+            "d1_queries": 7,
+            "max_param_bytes": 178956,
+            "result_bytes": 52
+          },
+          {
+            "step": "analyze",
+            "duration_ms": 52,
+            "aws_requests": 0,
+            "d1_queries": 26,
+            "max_param_bytes": 243757,
+            "result_bytes": 44
+          },
+          {
+            "step": "collect:us-east-1:efs",
+            "duration_ms": 21,
+            "aws_requests": 2,
+            "d1_queries": 5,
+            "max_param_bytes": 36,
+            "result_bytes": 50
+          },
+          {
+            "step": "collect:global:iam",
+            "duration_ms": 15,
+            "aws_requests": 3,
+            "d1_queries": 6,
+            "max_param_bytes": 456,
+            "result_bytes": 50
+          }
+        ]
+      },
+      "steadyStateScan": {
+        "scanId": "c2914630-94d5-42a2-98bf-c9206e05b244",
+        "status": "partial",
+        "error": null,
+        "resources": 1019,
+        "findings": 2160,
+        "progress": "24/24",
+        "stageStatus": {
+          "failed": 1,
+          "succeeded": 23
+        },
+        "wallMs": 1098,
+        "awsRequestsCounted": 51,
+        "httpRequestsSeenByProxy": 52,
+        "injectedFaults": 1,
+        "responseBytes": 1086737,
+        "d1Queries": 169,
+        "maxStepMs": 620,
+        "maxStepAwsRequests": 10,
+        "maxStepD1Queries": 21,
+        "maxBoundParamBytes": 439685,
+        "maxStepResultBytes": 1335,
+        "maxSnapshotBytes": 71972,
+        "peakHeapDeltaMb": 4.8,
+        "peakRssMb": 258.7,
+        "duplicates": 0,
+        "slowestSteps": [
+          {
+            "step": "collect:us-east-1:ec2-compute",
+            "duration_ms": 620,
+            "aws_requests": 4,
+            "d1_queries": 9,
+            "max_param_bytes": 439685,
+            "result_bytes": 52
+          },
+          {
+            "step": "collect:us-east-1:ec2-network",
+            "duration_ms": 186,
+            "aws_requests": 10,
+            "d1_queries": 8,
+            "max_param_bytes": 178956,
+            "result_bytes": 52
+          },
+          {
+            "step": "analyze",
+            "duration_ms": 48,
+            "aws_requests": 0,
+            "d1_queries": 21,
+            "max_param_bytes": 243757,
+            "result_bytes": 41
+          },
+          {
+            "step": "collect:us-east-1:acm",
+            "duration_ms": 38,
+            "aws_requests": 2,
+            "d1_queries": 5,
+            "max_param_bytes": 36,
+            "result_bytes": 50
+          },
+          {
+            "step": "collect:us-east-1:rds",
+            "duration_ms": 16,
+            "aws_requests": 2,
+            "d1_queries": 5,
+            "max_param_bytes": 36,
+            "result_bytes": 50
+          }
+        ]
+      },
+      "retriedStepsScan": {
+        "scanId": "95bc049c-abeb-4932-a02d-bdd50a210177",
+        "status": "partial",
+        "error": null,
+        "resources": 1019,
+        "findings": 2160,
+        "progress": "24/24",
+        "stageStatus": {
+          "failed": 1,
+          "succeeded": 23
+        },
+        "wallMs": 1950,
+        "awsRequestsCounted": 50,
+        "httpRequestsSeenByProxy": 100,
+        "injectedFaults": 0,
+        "responseBytes": 2171940,
+        "d1Queries": 169,
+        "maxStepMs": 573,
+        "maxStepAwsRequests": 10,
+        "maxStepD1Queries": 21,
+        "maxBoundParamBytes": 439685,
+        "maxStepResultBytes": 1335,
+        "maxSnapshotBytes": 71972,
+        "peakHeapDeltaMb": 8.2,
+        "peakRssMb": 266.8,
+        "duplicates": 0,
+        "slowestSteps": [
+          {
+            "step": "collect:us-east-1:ec2-compute",
+            "duration_ms": 573,
+            "aws_requests": 4,
+            "d1_queries": 9,
+            "max_param_bytes": 439685,
+            "result_bytes": 52
+          },
+          {
+            "step": "collect:us-east-1:ec2-network",
+            "duration_ms": 186,
+            "aws_requests": 10,
+            "d1_queries": 8,
+            "max_param_bytes": 178956,
+            "result_bytes": 52
+          },
+          {
+            "step": "analyze",
+            "duration_ms": 60,
+            "aws_requests": 0,
+            "d1_queries": 21,
+            "max_param_bytes": 243757,
+            "result_bytes": 41
+          },
+          {
+            "step": "collect:global:iam",
+            "duration_ms": 15,
+            "aws_requests": 3,
+            "d1_queries": 7,
+            "max_param_bytes": 456,
+            "result_bytes": 50
+          },
+          {
+            "step": "collect:us-east-1:cloudwatch",
+            "duration_ms": 14,
+            "aws_requests": 2,
+            "d1_queries": 5,
+            "max_param_bytes": 37,
+            "result_bytes": 50
+          }
+        ]
+      }
+    },
+    {
+      "size": 5000,
+      "seeded": {
+        "instances": 1250,
+        "volumes": 1000,
+        "groups": 1000,
+        "subnets": 500
+      },
+      "seedMs": 12137,
+      "firstScan": {
+        "scanId": "ea4349b0-8a07-46d9-8a89-cd92b6ac1f9d",
+        "status": "partial",
+        "error": null,
+        "resources": 5019,
+        "findings": 10760,
+        "progress": "24/24",
+        "stageStatus": {
+          "failed": 1,
+          "succeeded": 23
+        },
+        "wallMs": 3818,
+        "awsRequestsCounted": 51,
+        "httpRequestsSeenByProxy": 53,
+        "injectedFaults": 1,
+        "responseBytes": 5345698,
+        "d1Queries": 220,
+        "maxStepMs": 2597,
+        "maxStepAwsRequests": 10,
+        "maxStepD1Queries": 71,
+        "maxBoundParamBytes": 445854,
+        "maxStepResultBytes": 1336,
+        "maxSnapshotBytes": 114768,
+        "peakHeapDeltaMb": 30.7,
+        "peakRssMb": 309.6,
+        "duplicates": 0,
+        "slowestSteps": [
+          {
+            "step": "collect:us-east-1:ec2-compute",
+            "duration_ms": 2597,
+            "aws_requests": 4,
+            "d1_queries": 13,
+            "max_param_bytes": 442747,
+            "result_bytes": 53
+          },
+          {
+            "step": "collect:us-east-1:ec2-network",
+            "duration_ms": 633,
+            "aws_requests": 10,
+            "d1_queries": 9,
+            "max_param_bytes": 445854,
+            "result_bytes": 53
+          },
+          {
+            "step": "analyze",
+            "duration_ms": 309,
+            "aws_requests": 0,
+            "d1_queries": 71,
+            "max_param_bytes": 268801,
+            "result_bytes": 46
+          },
+          {
+            "step": "collect:global:iam",
+            "duration_ms": 66,
+            "aws_requests": 4,
+            "d1_queries": 6,
+            "max_param_bytes": 456,
+            "result_bytes": 50
+          },
+          {
+            "step": "collect:global:route53",
+            "duration_ms": 13,
+            "aws_requests": 2,
+            "d1_queries": 5,
+            "max_param_bytes": 46,
+            "result_bytes": 50
+          }
+        ]
+      },
+      "steadyStateScan": {
+        "scanId": "fc2d4bc1-4a19-424c-af4f-92974fcb831a",
+        "status": "partial",
+        "error": null,
+        "resources": 5019,
+        "findings": 10760,
+        "progress": "24/24",
+        "stageStatus": {
+          "failed": 1,
+          "succeeded": 23
+        },
+        "wallMs": 4355,
+        "awsRequestsCounted": 53,
+        "httpRequestsSeenByProxy": 54,
+        "injectedFaults": 3,
+        "responseBytes": 5344653,
+        "d1Queries": 204,
+        "maxStepMs": 3205,
+        "maxStepAwsRequests": 10,
+        "maxStepD1Queries": 49,
+        "maxBoundParamBytes": 445854,
+        "maxStepResultBytes": 1335,
+        "maxSnapshotBytes": 114768,
+        "peakHeapDeltaMb": 37.3,
+        "peakRssMb": 390.8,
+        "duplicates": 0,
+        "slowestSteps": [
+          {
+            "step": "collect:us-east-1:ec2-compute",
+            "duration_ms": 3205,
+            "aws_requests": 4,
+            "d1_queries": 14,
+            "max_param_bytes": 442747,
+            "result_bytes": 53
+          },
+          {
+            "step": "collect:us-east-1:ec2-network",
+            "duration_ms": 624,
+            "aws_requests": 10,
+            "d1_queries": 10,
+            "max_param_bytes": 445854,
+            "result_bytes": 53
+          },
+          {
+            "step": "analyze",
+            "duration_ms": 249,
+            "aws_requests": 0,
+            "d1_queries": 49,
+            "max_param_bytes": 268801,
+            "result_bytes": 42
+          },
+          {
+            "step": "collect:us-east-1:autoscaling",
+            "duration_ms": 89,
+            "aws_requests": 3,
+            "d1_queries": 5,
+            "max_param_bytes": 36,
+            "result_bytes": 50
+          },
+          {
+            "step": "collect:global:cloudfront",
+            "duration_ms": 21,
+            "aws_requests": 2,
+            "d1_queries": 5,
+            "max_param_bytes": 36,
+            "result_bytes": 50
+          }
+        ]
+      },
+      "retriedStepsScan": {
+        "scanId": "5ca9703a-d866-4e2a-9f32-69df2be409f6",
+        "status": "partial",
+        "error": null,
+        "resources": 5019,
+        "findings": 10760,
+        "progress": "24/24",
+        "stageStatus": {
+          "failed": 1,
+          "succeeded": 23
+        },
+        "wallMs": 6997,
+        "awsRequestsCounted": 50,
+        "httpRequestsSeenByProxy": 101,
+        "injectedFaults": 1,
+        "responseBytes": 10687772,
+        "d1Queries": 204,
+        "maxStepMs": 2597,
+        "maxStepAwsRequests": 10,
+        "maxStepD1Queries": 49,
+        "maxBoundParamBytes": 445854,
+        "maxStepResultBytes": 1335,
+        "maxSnapshotBytes": 114768,
+        "peakHeapDeltaMb": 1.5,
+        "peakRssMb": 423.2,
+        "duplicates": 0,
+        "slowestSteps": [
+          {
+            "step": "collect:us-east-1:ec2-compute",
+            "duration_ms": 2597,
+            "aws_requests": 4,
+            "d1_queries": 14,
+            "max_param_bytes": 442747,
+            "result_bytes": 53
+          },
+          {
+            "step": "collect:us-east-1:ec2-network",
+            "duration_ms": 552,
+            "aws_requests": 10,
+            "d1_queries": 10,
+            "max_param_bytes": 445854,
+            "result_bytes": 53
+          },
+          {
+            "step": "analyze",
+            "duration_ms": 238,
+            "aws_requests": 0,
+            "d1_queries": 49,
+            "max_param_bytes": 268801,
+            "result_bytes": 42
+          },
+          {
+            "step": "collect:global:iam",
+            "duration_ms": 11,
+            "aws_requests": 3,
+            "d1_queries": 7,
+            "max_param_bytes": 456,
+            "result_bytes": 50
+          },
+          {
+            "step": "collect:us-east-1:apigateway",
+            "duration_ms": 9,
+            "aws_requests": 2,
+            "d1_queries": 5,
+            "max_param_bytes": 45,
+            "result_bytes": 50
+          }
+        ]
+      }
+    },
+    {
+      "size": 20000,
+      "seeded": {
+        "instances": 5000,
+        "volumes": 4000,
+        "groups": 4000,
+        "subnets": 2000
+      },
+      "seedMs": 49225,
+      "firstScan": {
+        "scanId": "eda0cc68-10cf-4301-a66c-f5faec0e0206",
+        "status": "partial",
+        "error": null,
+        "resources": 20000,
+        "findings": 42979,
+        "progress": "24/24",
+        "stageStatus": {
+          "failed": 1,
+          "partial": 5,
+          "succeeded": 18
+        },
+        "wallMs": 12261,
+        "awsRequestsCounted": 51,
+        "httpRequestsSeenByProxy": 53,
+        "injectedFaults": 1,
+        "responseBytes": 21336307,
+        "d1Queries": 416,
+        "maxStepMs": 8262,
+        "maxStepAwsRequests": 10,
+        "maxStepD1Queries": 243,
+        "maxBoundParamBytes": 459035,
+        "maxStepResultBytes": 1336,
+        "maxSnapshotBytes": 114768,
+        "peakHeapDeltaMb": 139.7,
+        "peakRssMb": 427.9,
+        "duplicates": 0,
+        "slowestSteps": [
+          {
+            "step": "collect:us-east-1:ec2-compute",
+            "duration_ms": 8262,
+            "aws_requests": 4,
+            "d1_queries": 36,
+            "max_param_bytes": 442747,
+            "result_bytes": 52
+          },
+          {
+            "step": "collect:us-east-1:ec2-network",
+            "duration_ms": 2334,
+            "aws_requests": 10,
+            "d1_queries": 18,
+            "max_param_bytes": 459035,
+            "result_bytes": 53
+          },
+          {
+            "step": "analyze",
+            "duration_ms": 1299,
+            "aws_requests": 0,
+            "d1_queries": 243,
+            "max_param_bytes": 268801,
+            "result_bytes": 46
+          },
+          {
+            "step": "collect:us-east-1:efs",
+            "duration_ms": 32,
+            "aws_requests": 1,
+            "d1_queries": 5,
+            "max_param_bytes": 36,
+            "result_bytes": 50
+          },
+          {
+            "step": "collect:us-east-1:eks",
+            "duration_ms": 25,
+            "aws_requests": 1,
+            "d1_queries": 5,
+            "max_param_bytes": 36,
+            "result_bytes": 50
+          }
+        ]
+      },
+      "steadyStateScan": {
+        "scanId": "b22e8ca2-89fd-4f5a-8330-93150e67cdeb",
+        "status": "partial",
+        "error": null,
+        "resources": 20000,
+        "findings": 42979,
+        "progress": "24/24",
+        "stageStatus": {
+          "failed": 1,
+          "partial": 5,
+          "succeeded": 18
+        },
+        "wallMs": 12735,
+        "awsRequestsCounted": 53,
+        "httpRequestsSeenByProxy": 54,
+        "injectedFaults": 3,
+        "responseBytes": 21335262,
+        "d1Queries": 335,
+        "maxStepMs": 8978,
+        "maxStepAwsRequests": 11,
+        "maxStepD1Queries": 157,
+        "maxBoundParamBytes": 459035,
+        "maxStepResultBytes": 1335,
+        "maxSnapshotBytes": 114768,
+        "peakHeapDeltaMb": 136,
+        "peakRssMb": 613,
+        "duplicates": 0,
+        "slowestSteps": [
+          {
+            "step": "collect:us-east-1:ec2-compute",
+            "duration_ms": 8978,
+            "aws_requests": 4,
+            "d1_queries": 39,
+            "max_param_bytes": 442747,
+            "result_bytes": 52
+          },
+          {
+            "step": "collect:us-east-1:ec2-network",
+            "duration_ms": 2450,
+            "aws_requests": 11,
+            "d1_queries": 20,
+            "max_param_bytes": 459035,
+            "result_bytes": 53
+          },
+          {
+            "step": "analyze",
+            "duration_ms": 983,
+            "aws_requests": 0,
+            "d1_queries": 157,
+            "max_param_bytes": 268801,
+            "result_bytes": 42
+          },
+          {
+            "step": "collect:us-east-1:eventbridge",
+            "duration_ms": 36,
+            "aws_requests": 3,
+            "d1_queries": 4,
+            "max_param_bytes": 38,
+            "result_bytes": 48
+          },
+          {
+            "step": "collect:us-east-1:efs",
+            "duration_ms": 22,
+            "aws_requests": 2,
+            "d1_queries": 5,
+            "max_param_bytes": 36,
+            "result_bytes": 50
+          }
+        ]
+      },
+      "retriedStepsScan": {
+        "scanId": "e3b7bde9-16cd-4ba5-acb9-5a3340ffd58a",
+        "status": "partial",
+        "error": null,
+        "resources": 20000,
+        "findings": 42979,
+        "progress": "24/24",
+        "stageStatus": {
+          "failed": 1,
+          "partial": 5,
+          "succeeded": 18
+        },
+        "wallMs": 25003,
+        "awsRequestsCounted": 52,
+        "httpRequestsSeenByProxy": 104,
+        "injectedFaults": 4,
+        "responseBytes": 42668990,
+        "d1Queries": 335,
+        "maxStepMs": 9074,
+        "maxStepAwsRequests": 10,
+        "maxStepD1Queries": 157,
+        "maxBoundParamBytes": 459035,
+        "maxStepResultBytes": 1335,
+        "maxSnapshotBytes": 114768,
+        "peakHeapDeltaMb": 61.4,
+        "peakRssMb": 870,
+        "duplicates": 0,
+        "slowestSteps": [
+          {
+            "step": "collect:us-east-1:ec2-compute",
+            "duration_ms": 9074,
+            "aws_requests": 4,
+            "d1_queries": 39,
+            "max_param_bytes": 442747,
+            "result_bytes": 52
+          },
+          {
+            "step": "collect:us-east-1:ec2-network",
+            "duration_ms": 2397,
+            "aws_requests": 10,
+            "d1_queries": 20,
+            "max_param_bytes": 459035,
+            "result_bytes": 53
+          },
+          {
+            "step": "analyze",
+            "duration_ms": 909,
+            "aws_requests": 0,
+            "d1_queries": 157,
+            "max_param_bytes": 268801,
+            "result_bytes": 42
+          },
+          {
+            "step": "collect:us-east-1:dynamodb",
+            "duration_ms": 27,
+            "aws_requests": 2,
+            "d1_queries": 5,
+            "max_param_bytes": 36,
+            "result_bytes": 50
+          },
+          {
+            "step": "collect:global:route53",
+            "duration_ms": 20,
+            "aws_requests": 3,
+            "d1_queries": 5,
+            "max_param_bytes": 46,
+            "result_bytes": 50
+          }
+        ]
+      }
+    }
+  ],
+  "notes": [
+    "The 20000 run used an inventory cap of 20000 (equivalent to --max-resources=20000); the default cap is now 5000."
+  ]
+}

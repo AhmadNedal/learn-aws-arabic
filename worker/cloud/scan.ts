@@ -1,0 +1,509 @@
+/**
+ * Scan orchestration. A scan is a list of durable steps:
+ *   plan -> collect (one step per region x collector) -> reconcile -> metrics -> costs -> analyze -> finalize
+ * Each step is small enough for one Worker invocation and returns only a short summary,
+ * so it runs unchanged inside a Cloudflare Workflow (production) or inline (local development).
+ */
+import type { CollectionStatus, PermissionProfile } from '../../src/cloud/model.ts'
+import type { D1Database } from '../db.ts'
+import { runAnalysis } from './analysis.ts'
+import { assumeCustomerRole, collectorContext, requestBudgetFor, type CustomerSession, type RequestBudget } from './aws.ts'
+import { countingDb, type DbCounters } from './instrument.ts'
+import { collectorById, collectorsFor, DEFAULT_REGIONS, HOME_REGION } from './collectors/registry.ts'
+import { audit, awsErrorName, classifyAwsError, CloudError, type CloudEnv, log, newId } from './core.ts'
+import { getConnection, getConnectionById } from './connections.ts'
+import { persistStage, reconcileRemovals, loadResources } from './inventory.ts'
+import { collectCosts, collectMetrics } from './telemetry.ts'
+
+export interface StepRunner {
+  do<T>(name: string, fn: () => Promise<T>): Promise<T>
+}
+
+export const inlineRunner: StepRunner = { do: (_name, fn) => fn() }
+
+const COLLECTOR_TIMEOUT_MS = 120_000
+/** Measured: about 35 MB peak heap growth at 5,000 resources and about 140 MB at 20,000 (LOAD_TEST_RESULTS.md); Workers isolates have 128 MB. */
+export const DEFAULT_MAX_RESOURCES = 5_000
+const KEEP_SCANS = 50
+const CHANGE_RETENTION_MS = 180 * 86_400_000
+const STALE_SCAN_MS = 2 * 3_600_000
+
+interface ScanRow {
+  id: string
+  connection_id: string
+  status: string
+  phase: string
+  cancel_requested: number
+  regions: string
+  collectors_total: number
+  collectors_done: number
+  collectors_failed: number
+  resource_count: number
+  finding_count: number
+  error: string | null
+  requested_by: string
+  created_at: number
+  started_at: number | null
+  finished_at: number | null
+}
+
+export function publicScan(r: ScanRow) {
+  return {
+    id: r.id,
+    connectionId: r.connection_id,
+    status: r.status,
+    phase: r.phase,
+    cancelRequested: r.cancel_requested === 1,
+    regions: JSON.parse(r.regions) as string[],
+    collectorsTotal: r.collectors_total,
+    collectorsDone: r.collectors_done,
+    collectorsFailed: r.collectors_failed,
+    resourceCount: r.resource_count,
+    findingCount: r.finding_count,
+    error: r.error,
+    createdAt: r.created_at,
+    startedAt: r.started_at,
+    finishedAt: r.finished_at,
+  }
+}
+
+/* ------------------------------------------------------------------ start, cancel, read */
+
+export interface ExecutionContextLike {
+  waitUntil(p: Promise<unknown>): void
+}
+
+export async function startScan(env: CloudEnv, exec: ExecutionContextLike | null, userId: string, connectionId: string) {
+  const db = env.DB
+  const c = await getConnection(db, userId, connectionId)
+  if (c.status !== 'active' || !c.roleArn) throw new CloudError('connection_not_active', 409)
+  if (!env.SCAN_WORKFLOW && env.CLOUD_INLINE_SCANS !== 'true') throw new CloudError('scans_unavailable', 503)
+  const now = Date.now()
+  await db
+    .prepare("UPDATE cloud_scans SET status = 'failed', phase = 'done', error = 'timeout', finished_at = ? WHERE connection_id = ? AND status IN ('queued', 'running') AND created_at < ?")
+    .bind(now, connectionId, now - STALE_SCAN_MS)
+    .run()
+  const active = await db.prepare("SELECT id FROM cloud_scans WHERE connection_id = ? AND status IN ('queued', 'running')").bind(connectionId).first<{ id: string }>()
+  if (active) throw new CloudError('scan_in_progress', 409)
+  const id = newId()
+  const regions = c.regions.length ? c.regions : DEFAULT_REGIONS
+  await db
+    .prepare("INSERT INTO cloud_scans (id, connection_id, status, phase, regions, requested_by, created_at) VALUES (?, ?, 'queued', 'queued', ?, ?, ?)")
+    .bind(id, connectionId, JSON.stringify(regions), userId, now)
+    .run()
+  await audit(db, userId, 'scan_started', 'success', connectionId, id)
+  if (env.SCAN_WORKFLOW) {
+    try {
+      // The scan id is the Workflow instance id, so the same scan can never be started twice.
+      await env.SCAN_WORKFLOW.create({ id, params: { scanId: id } })
+    } catch (err) {
+      log.error('workflow_create_failed', { scanId: id, error: awsErrorName(err) })
+      await finish(db, id, 'failed', 'scans_unavailable')
+      throw new CloudError('scans_unavailable', 503)
+    }
+  } else if (exec) {
+    exec.waitUntil(runScan(env, id, inlineRunner).catch((err) => log.error('inline_scan_failed', { scanId: id, error: awsErrorName(err) })))
+  } else {
+    await runScan(env, id, inlineRunner)
+  }
+  return id
+}
+
+export async function getScanForUser(db: D1Database, userId: string, scanId: string) {
+  const row = await db.prepare('SELECT s.* FROM cloud_scans s JOIN cloud_connections c ON c.id = s.connection_id WHERE s.id = ? AND c.user_id = ?').bind(scanId, userId).first<ScanRow>()
+  if (!row) throw new CloudError('not_found', 404)
+  return row
+}
+
+/**
+ * Cancellation, as far as Cloudflare Workflows allow:
+ *   1. cancel_requested is set; every step checks it before doing work, and a running collector polls it every
+ *      CANCEL_POLL_MS, then refuses new AWS requests and aborts in-flight ones. A cancelled collector persists nothing.
+ *   2. With a Workflow binding the instance is terminated, so no further step is scheduled.
+ *   3. The scan is marked cancelled at once. finish() never overwrites a final status, so a step that was already
+ *      running cannot turn it back into succeeded.
+ * Data written by steps that completed before the cancellation stays (each step's writes are one atomic batch).
+ */
+export async function cancelScan(env: CloudEnv, userId: string, scanId: string) {
+  const db = env.DB
+  const row = await getScanForUser(db, userId, scanId)
+  if (row.status !== 'queued' && row.status !== 'running') throw new CloudError('conflict', 409)
+  await db.prepare('UPDATE cloud_scans SET cancel_requested = 1 WHERE id = ?').bind(scanId).run()
+  if (env.SCAN_WORKFLOW) {
+    try {
+      await (await env.SCAN_WORKFLOW.get(scanId)).terminate()
+    } catch (err) {
+      // The instance may already be complete or not yet visible; the flag still stops it at the next step.
+      log.warn('workflow_terminate_failed', { scanId, error: awsErrorName(err) })
+    }
+  }
+  await finish(db, scanId, 'cancelled', null)
+  await audit(db, userId, 'scan_cancelled', 'success', row.connection_id, scanId)
+}
+
+export async function scanStages(db: D1Database, scanId: string) {
+  const rows = await db
+    .prepare('SELECT region, collector, status, item_count, error_code, started_at, finished_at FROM cloud_scan_stages WHERE scan_id = ? ORDER BY started_at')
+    .bind(scanId)
+    .all<{ region: string; collector: string; status: CollectionStatus; item_count: number; error_code: string | null; started_at: number; finished_at: number }>()
+  return rows.results.map((r) => ({ region: r.region, collector: r.collector, status: r.status, itemCount: r.item_count, errorCode: r.error_code, startedAt: r.started_at, finishedAt: r.finished_at }))
+}
+
+export async function listScans(db: D1Database, userId: string, connectionId: string, limit = 20) {
+  await getConnection(db, userId, connectionId)
+  const rows = await db.prepare('SELECT * FROM cloud_scans WHERE connection_id = ? ORDER BY created_at DESC LIMIT ?').bind(connectionId, limit).all<ScanRow>()
+  return rows.results.map(publicScan)
+}
+
+/* ------------------------------------------------------------------ execution */
+
+const sessions = new Map<string, CustomerSession>()
+
+async function session(env: CloudEnv, connectionId: string, roleArn: string, externalId: string, scanId: string) {
+  // Keyed by connection, role and ExternalId so a re-validated connection never reuses credentials of its previous role.
+  const key = `${connectionId}|${roleArn}|${externalId}`
+  const s = sessions.get(key)
+  const exp = s?.credentials.expiration ? new Date(s.credentials.expiration).getTime() : 0
+  if (s && exp - Date.now() > 240_000) return s
+  const fresh = await assumeCustomerRole(env, roleArn, externalId, `sahaba-scan-${scanId.slice(0, 8)}`)
+  sessions.set(key, fresh)
+  return fresh
+}
+
+/** Test hook. */
+export function resetSessions() {
+  sessions.clear()
+}
+
+interface Plan {
+  connectionId: string
+  accountId: string
+  roleArn: string
+  externalId: string
+  regions: string[]
+  profiles: PermissionProfile[]
+  stages: { region: string; collector: string }[]
+  metrics: boolean
+  costs: boolean
+  recordChanges: boolean
+}
+
+async function cancelled(db: D1Database, scanId: string) {
+  const r = await db.prepare('SELECT cancel_requested, status FROM cloud_scans WHERE id = ?').bind(scanId).first<{ cancel_requested: number; status: string }>()
+  return !r || r.cancel_requested === 1 || r.status === 'cancelled'
+}
+
+async function setPhase(db: D1Database, scanId: string, phase: string) {
+  await db.prepare("UPDATE cloud_scans SET phase = ? WHERE id = ? AND status = 'running'").bind(phase, scanId).run()
+}
+
+/** Terminal transition. Guarded so a retried or late step can never overwrite a final status (for example cancelled -> succeeded). */
+async function finish(db: D1Database, scanId: string, status: string, error: string | null) {
+  await db.prepare("UPDATE cloud_scans SET status = ?, phase = 'done', error = ?, finished_at = ? WHERE id = ? AND status IN ('queued', 'running')").bind(status, error, Date.now(), scanId).run()
+}
+
+function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(Object.assign(new Error('timeout'), { name: 'CollectorTimeout' })), ms)
+    p.then(
+      (v) => {
+        clearTimeout(t)
+        resolve(v)
+      },
+      (e) => {
+        clearTimeout(t)
+        reject(e)
+      },
+    )
+  })
+}
+
+const safeCode = (s: string) => s.replace(/[^A-Za-z0-9_]/g, '').slice(0, 60) || 'UnknownError'
+
+/** How often a running collector checks whether its scan was cancelled. */
+export const CANCEL_POLL_MS = 5_000
+
+export interface StepMeasure {
+  env: CloudEnv
+  budget: RequestBudget
+}
+
+/**
+ * Runs one step with a counting D1 wrapper and a request budget, then records duration, AWS requests, D1 queries and
+ * payload sizes in cloud_step_metrics (upsert keyed by scan and step, so retries overwrite instead of duplicating).
+ */
+async function measured<T>(env: CloudEnv, scanId: string, name: string, fn: (m: StepMeasure) => Promise<T>): Promise<T> {
+  const counters: DbCounters = { queries: 0, maxParamBytes: 0 }
+  const budget = requestBudgetFor(env)
+  const started = Date.now()
+  const result = await fn({ env: { ...env, DB: countingDb(env.DB, counters) }, budget })
+  const resultBytes = JSON.stringify(result ?? null).length
+  const metrics = { step: name, durationMs: Date.now() - started, awsRequests: budget.used, d1Queries: counters.queries, maxParamBytes: counters.maxParamBytes, resultBytes }
+  log.info('scan_step', { scanId, ...metrics })
+  try {
+    await env.DB.prepare('INSERT OR REPLACE INTO cloud_step_metrics (scan_id, step, duration_ms, aws_requests, d1_queries, max_param_bytes, result_bytes, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(scanId, name, metrics.durationMs, metrics.awsRequests, metrics.d1Queries, metrics.maxParamBytes, resultBytes, Date.now())
+      .run()
+  } catch {
+    // The scan row can be deleted while a step runs (disconnect); metrics are best effort.
+  }
+  return result
+}
+
+export async function runScan(env: CloudEnv, scanId: string, step: StepRunner) {
+  const db = env.DB
+
+  const plan = await step.do('plan', () =>
+    measured(env, scanId, 'plan', async ({ env: e }): Promise<Plan | null> => {
+      const d = e.DB
+      const scan = await d.prepare('SELECT * FROM cloud_scans WHERE id = ?').bind(scanId).first<ScanRow>()
+      // 'running' is accepted so that a retried plan step continues the same scan instead of stranding it.
+      if (!scan || (scan.status !== 'queued' && scan.status !== 'running') || scan.cancel_requested) return null
+      const c = await getConnectionById(d, scan.connection_id)
+      if (!c || c.status !== 'active' || !c.roleArn || !c.awsAccountId) {
+        await finish(d, scanId, 'failed', 'connection_not_active')
+        return null
+      }
+      await d.prepare("UPDATE cloud_scans SET status = 'running', phase = 'planning', started_at = COALESCE(started_at, ?) WHERE id = ? AND status IN ('queued', 'running')").bind(Date.now(), scanId).run()
+      try {
+        await session(e, c.id, c.roleArn, c.externalId, scanId)
+      } catch (err) {
+        const code = err instanceof CloudError ? err.code : 'aws_error'
+        await finish(d, scanId, 'failed', code)
+        await d.prepare("UPDATE cloud_connections SET status = 'error', last_error = ?, updated_at = ? WHERE id = ?").bind(code, Date.now(), c.id).run()
+        return null
+      }
+      const regions = JSON.parse(scan.regions) as string[]
+      const collectors = collectorsFor(c.profiles)
+      const stages = [
+        ...regions.flatMap((region) => collectors.filter((k) => k.scope === 'regional').map((k) => ({ region, collector: k.id }))),
+        ...collectors.filter((k) => k.scope === 'global').map((k) => ({ region: 'global', collector: k.id })),
+      ]
+      const previous = await d.prepare("SELECT COUNT(*) AS n FROM cloud_scans WHERE connection_id = ? AND id != ? AND status IN ('succeeded', 'partial')").bind(c.id, scanId).first<{ n: number }>()
+      await d.prepare("UPDATE cloud_scans SET collectors_total = ?, phase = 'collecting' WHERE id = ? AND status = 'running'").bind(stages.length, scanId).run()
+      return {
+        connectionId: c.id,
+        accountId: c.awsAccountId,
+        roleArn: c.roleArn,
+        externalId: c.externalId,
+        regions,
+        profiles: c.profiles,
+        stages,
+        metrics: c.metricsEnabled && c.profiles.includes('performance'),
+        costs: c.costEnabled && c.profiles.includes('cost'),
+        recordChanges: (previous?.n ?? 0) > 0,
+      }
+    }),
+  )
+  if (!plan) return
+
+  const results: { region: string; collector: string; status: CollectionStatus }[] = []
+  for (const s of plan.stages) {
+    const name = `collect:${s.region}:${s.collector}`
+    const r = await step.do(name, () =>
+      measured(env, scanId, name, async (m) => {
+        if (await cancelled(m.env.DB, scanId)) return null
+        return collectStage(m, plan, scanId, s.region, s.collector)
+      }),
+    )
+    if (!r || r.cancelled) {
+      await finish(db, scanId, 'cancelled', null)
+      return
+    }
+    results.push({ ...s, status: r.status })
+  }
+
+  await step.do('reconcile', () =>
+    measured(env, scanId, 'reconcile', async ({ env: e }) => {
+      if (await cancelled(e.DB, scanId)) return { removed: 0, cancelled: true }
+      await setPhase(e.DB, scanId, 'relationships')
+      const ok = results.filter((r) => r.status === 'succeeded')
+      const removed = await reconcileRemovals(e.DB, {
+        connectionId: plan.connectionId,
+        scanId,
+        stages: ok.map((r) => ({ region: r.region, types: collectorById(r.collector)?.resourceTypes ?? [] })),
+        scannedRegions: plan.regions,
+        recordChanges: plan.recordChanges,
+      })
+      return { removed, cancelled: false }
+    }),
+  )
+
+  let metricsCollected = false
+  if (plan.metrics) {
+    for (const region of plan.regions) {
+      const name = `metrics:${region}`
+      const m = await step.do(name, () =>
+        measured(env, scanId, name, async ({ env: e, budget }) => {
+          if (await cancelled(e.DB, scanId)) return null
+          await setPhase(e.DB, scanId, 'metrics')
+          try {
+            const s = await session(e, plan.connectionId, plan.roleArn, plan.externalId, scanId)
+            const resources = (await loadResources(e.DB, plan.connectionId, plan.accountId)).filter((r) => r.region === region)
+            return await collectMetrics(e.DB, plan.connectionId, collectorContext(e, s, region, budget), resources)
+          } catch (err) {
+            log.warn('metrics_failed', { region, error: awsErrorName(err) })
+            return { stored: 0, errors: 1 }
+          }
+        }),
+      )
+      if (!m) {
+        await finish(db, scanId, 'cancelled', null)
+        return
+      }
+      if (m.stored > 0) metricsCollected = true
+    }
+  }
+
+  let costsCollected = false
+  if (plan.costs) {
+    const c = await step.do('costs', () =>
+      measured(env, scanId, 'costs', async ({ env: e, budget }) => {
+        await setPhase(e.DB, scanId, 'costs')
+        try {
+          const s = await session(e, plan.connectionId, plan.roleArn, plan.externalId, scanId)
+          return await collectCosts(e.DB, plan.connectionId, collectorContext(e, s, HOME_REGION, budget))
+        } catch (err) {
+          log.warn('costs_failed', { error: awsErrorName(err) })
+          return { status: 'failed' as const, requests: 0 }
+        }
+      }),
+    )
+    costsCollected = c.status !== 'failed'
+  }
+
+  const analysis = await step.do('analyze', () =>
+    measured(env, scanId, 'analyze', async ({ env: e }) => {
+      if (await cancelled(e.DB, scanId)) return null
+      await setPhase(e.DB, scanId, 'analyzing')
+      const typesOf = (ok: (s: CollectionStatus) => boolean) => [...new Set(results.filter((r) => ok(r.status)).flatMap((r) => collectorById(r.collector)?.resourceTypes ?? []))]
+      const collectedTypes = typesOf((s) => s === 'succeeded' || s === 'partial')
+      // A type is complete only when no stage collecting it failed or was cut short; rules that reason about absence need this.
+      const incomplete = new Set(typesOf((s) => s !== 'succeeded' && s !== 'skipped'))
+      const completeTypes = typesOf((s) => s === 'succeeded').filter((t) => !incomplete.has(t))
+      const out = await runAnalysis(e.DB, {
+        connectionId: plan.connectionId,
+        accountId: plan.accountId,
+        scanId,
+        profiles: plan.profiles,
+        regions: plan.regions,
+        collectedTypes,
+        completeTypes,
+        metricsCollected,
+        costsCollected,
+      })
+      return { findings: out.findings, opened: out.opened, resolved: out.resolved }
+    }),
+  )
+  if (!analysis) {
+    await finish(db, scanId, 'cancelled', null)
+    return
+  }
+
+  await step.do('finalize', () =>
+    measured(env, scanId, 'finalize', async ({ env: e }) => {
+      const d = e.DB
+      const count = await d.prepare('SELECT COUNT(*) AS n FROM cloud_resources WHERE connection_id = ?').bind(plan.connectionId).first<{ n: number }>()
+      const failed = results.filter((r) => r.status === 'failed' || r.status === 'insufficient_permission').length
+      const partial = results.some((r) => r.status !== 'succeeded' && r.status !== 'skipped')
+      const useful = results.filter((r) => r.status === 'succeeded' || r.status === 'partial').length
+      const status = results.length > 0 && useful === 0 ? 'failed' : partial ? 'partial' : 'succeeded'
+      await d
+        .prepare("UPDATE cloud_scans SET resource_count = ?, finding_count = ? WHERE id = ? AND status = 'running'")
+        .bind(count?.n ?? 0, analysis.findings, scanId)
+        .run()
+      await finish(d, scanId, status, status === 'failed' ? (failed ? 'all_collectors_failed' : 'no_data_collected') : null)
+      // Retention: keep the latest scans (stages, rule stats and step metrics cascade) and six months of change events.
+      await d.batch([
+        d
+          .prepare('DELETE FROM cloud_scans WHERE connection_id = ? AND id NOT IN (SELECT id FROM cloud_scans WHERE connection_id = ? ORDER BY created_at DESC LIMIT ?)')
+          .bind(plan.connectionId, plan.connectionId, KEEP_SCANS),
+        d.prepare('DELETE FROM cloud_changes WHERE connection_id = ? AND at < ?').bind(plan.connectionId, Date.now() - CHANGE_RETENTION_MS),
+      ])
+      return { status }
+    }),
+  )
+}
+
+async function collectStage({ env, budget }: StepMeasure, plan: Plan, scanId: string, region: string, collectorId: string): Promise<{ status: CollectionStatus; count: number; cancelled: boolean }> {
+  const db = env.DB
+  const collector = collectorById(collectorId)!
+  const started = Date.now()
+  let status: CollectionStatus = 'succeeded'
+  let count = 0
+  let errorCode: string | null = null
+  // Poll for cancellation while AWS calls run: the request budget then refuses new requests and aborts in-flight ones.
+  const poll = setInterval(
+    () => {
+      cancelled(db, scanId).then(
+        (yes) => {
+          if (yes) budget.cancel()
+        },
+        () => undefined,
+      )
+    },
+    Number(env.CLOUD_CANCEL_POLL_MS) > 0 ? Number(env.CLOUD_CANCEL_POLL_MS) : CANCEL_POLL_MS,
+  )
+  try {
+    const s = await session(env, plan.connectionId, plan.roleArn, plan.externalId, scanId)
+    const ctx = collectorContext(env, s, region === 'global' ? HOME_REGION : region, budget)
+    const out = await withTimeout(collector.run(ctx), COLLECTOR_TIMEOUT_MS)
+    if (budget.cancelled) throw Object.assign(new Error('cancelled'), { name: 'ScanCancelled' })
+    // Every resource must carry this account's ID.
+    let resources = out.resources.filter((r) => r.accountId === plan.accountId)
+    // Inventory cap per connection: stored resources not refreshed by this stage plus this stage's output.
+    const max = Number(env.CLOUD_MAX_RESOURCES) > 0 ? Math.floor(Number(env.CLOUD_MAX_RESOURCES)) : DEFAULT_MAX_RESOURCES
+    const others = await db
+      .prepare('SELECT COUNT(*) AS n FROM cloud_resources WHERE connection_id = ? AND NOT (region = ? AND type IN (SELECT value FROM json_each(?)))')
+      .bind(plan.connectionId, region, JSON.stringify(collector.resourceTypes))
+      .first<{ n: number }>()
+    const room = Math.max(0, max - (others?.n ?? 0))
+    if (resources.length > room) {
+      resources = resources.slice(0, room)
+      out.partial = true
+      out.warnings.unshift('inventory_limit')
+    }
+    await persistStage(db, {
+      connectionId: plan.connectionId,
+      scanId,
+      collector: collectorId,
+      stageRegion: region,
+      resources,
+      relationships: out.relationships,
+      replaceRelationships: !out.partial,
+      recordChanges: plan.recordChanges,
+    })
+    count = resources.length
+    if (out.partial) {
+      status = 'partial'
+      errorCode = out.warnings[0] ? safeCode(out.warnings[0].split(':').pop() ?? '') : 'truncated'
+      if (out.warnings.some((w) => w.includes('RequestBudgetExceeded'))) errorCode = 'request_budget'
+    }
+  } catch (err) {
+    const name = awsErrorName(err)
+    if (budget.cancelled || name === 'ScanCancelled') {
+      // Nothing from a cancelled collector is persisted, so inventory never holds half of a stage.
+      status = 'skipped'
+      errorCode = 'cancelled'
+    } else {
+      const kind = classifyAwsError(err)
+      status = kind === 'access_denied' ? 'insufficient_permission' : kind === 'region_disabled' ? 'skipped' : 'failed'
+      errorCode = err instanceof CloudError ? err.code : name === 'RequestBudgetExceeded' ? 'request_budget' : safeCode(name)
+    }
+    log.warn('collector_failed', { scanId, region, collector: collectorId, error: errorCode })
+  } finally {
+    clearInterval(poll)
+  }
+  // Progress counters are recomputed from the stage table, so a retried step can never double count.
+  await db.batch([
+    db
+      .prepare('INSERT OR REPLACE INTO cloud_scan_stages (scan_id, region, collector, status, item_count, error_code, started_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(scanId, region, collectorId, status, count, errorCode, started, Date.now()),
+    db
+      .prepare(
+        "UPDATE cloud_scans SET collectors_done = (SELECT COUNT(*) FROM cloud_scan_stages WHERE scan_id = ?1), collectors_failed = (SELECT COUNT(*) FROM cloud_scan_stages WHERE scan_id = ?1 AND status IN ('failed', 'insufficient_permission')) WHERE id = ?1",
+      )
+      .bind(scanId),
+  ])
+  return { status, count, cancelled: errorCode === 'cancelled' }
+}

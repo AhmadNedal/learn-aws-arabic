@@ -2,6 +2,12 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "aws-arabic",
   "compatibility_date": "2026-12-01",
+  // Required by the AWS SDK for JavaScript v3 used by Cloud Intelligence
+  "compatibility_flags": ["nodejs_compat"],
+  // The SDK's browser XML parser needs DOMParser, which Workers do not provide; use the runtime-neutral build instead
+  "alias": {
+    "@aws-sdk/xml-builder": "./node_modules/@aws-sdk/xml-builder/dist-cjs/index.js"
+  },
   "main": "worker/index.ts",
   // يبني الموقع قبل النشر حتى لو كان أمر البناء فارغاً في إعدادات Cloudflare
   "build": {
@@ -21,6 +27,15 @@
     {
       "binding": "DB",
       "database_name": "aws-arabic-db"
+    }
+  ],
+  // Cloud Intelligence scans run as durable Workflows (one step per region and collector).
+  // Platform AWS identity is configured as secrets: SAHABA_AWS_ACCESS_KEY_ID, SAHABA_AWS_SECRET_ACCESS_KEY, SAHABA_BROKER_ROLE_ARN.
+  "workflows": [
+    {
+      "name": "sahaba-cloud-scan",
+      "binding": "SCAN_WORKFLOW",
+      "class_name": "ScanWorkflow"
     }
   ],
   "observability": {

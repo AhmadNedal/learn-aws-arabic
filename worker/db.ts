@@ -16,6 +16,8 @@ export interface D1Database {
   batch(statements: D1PreparedStatement[]): Promise<D1Result[]>
 }
 
+import { runMigrations } from './cloud/migrations.ts'
+
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS users (id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, name TEXT NOT NULL DEFAULT '', password_hash TEXT NOT NULL, created_at INTEGER NOT NULL)`,
   `CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL, expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL)`,
@@ -26,15 +28,18 @@ const SCHEMA = [
 
 let ready: Promise<void> | null = null
 
+/** Creates the base tables, then applies the versioned Cloud Intelligence migrations. Exported for tests. */
+export async function applySchema(db: D1Database): Promise<void> {
+  await db.batch(SCHEMA.map((q) => db.prepare(q)))
+  await runMigrations(db)
+}
+
 /** ننشئ الجداول مرة واحدة لكل نسخة من الـ Worker، فلا حاجة لتشغيل أوامر يدوية بعد النشر */
 export function ensureSchema(db: D1Database): Promise<void> {
-  ready ??= db
-    .batch(SCHEMA.map((q) => db.prepare(q)))
-    .then(() => undefined)
-    .catch((err) => {
-      ready = null
-      throw err
-    })
+  ready ??= applySchema(db).catch((err) => {
+    ready = null
+    throw err
+  })
   return ready
 }
 

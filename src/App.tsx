@@ -38,6 +38,21 @@ const ExamDetails = lazy(() => import('@/pages/ExamDetails'))
 const ExamRunner = lazy(() => import('@/pages/ExamRunner'))
 const ExamResult = lazy(() => import('@/pages/ExamResult'))
 const Glossary = lazy(() => import('@/pages/Glossary'))
+const CloudLayout = lazy(() => import('@/pages/cloud/CloudLayout'))
+const CloudHome = lazy(() => import('@/pages/cloud/CloudHome'))
+const CloudConnect = lazy(() => import('@/pages/cloud/CloudConnect'))
+const CloudWorkspace = lazy(() => import('@/pages/cloud/CloudWorkspace'))
+const CloudOverview = lazy(() => import('@/pages/cloud/CloudOverview'))
+const CloudResources = lazy(() => import('@/pages/cloud/CloudResources'))
+const CloudFindings = lazy(() => import('@/pages/cloud/CloudFindings'))
+const CloudCosts = lazy(() => import('@/pages/cloud/CloudCosts'))
+const CloudArchitecture = lazy(() => import('@/pages/cloud/CloudArchitecture'))
+const CloudAssessment = lazy(() => import('@/pages/cloud/CloudAssessment'))
+const CloudChanges = lazy(() => import('@/pages/cloud/CloudChanges'))
+const CloudAdvisor = lazy(() => import('@/pages/cloud/CloudAdvisor'))
+const CloudScans = lazy(() => import('@/pages/cloud/CloudScans'))
+const CloudSettings = lazy(() => import('@/pages/cloud/CloudSettings'))
+const CloudReport = lazy(() => import('@/pages/cloud/CloudReport'))
 
 function PageFallback() {
   return (
@@ -138,6 +153,32 @@ const router = createBrowserRouter([
           { path: 'exams/:examId', element: page(<ExamDetails />) },
           { path: 'glossary', element: page(<Glossary />) },
           { path: 'daily', element: page(<Daily />) },
+          {
+            // Cloud Intelligence: requires a signed-in account (checked inside CloudLayout)
+            path: 'cloud',
+            element: page(<CloudLayout />),
+            children: [
+              { index: true, element: page(<CloudHome />) },
+              { path: 'connect', element: page(<CloudConnect />) },
+              { path: ':id/report', element: page(<CloudReport />) },
+              {
+                path: ':id',
+                element: page(<CloudWorkspace />),
+                children: [
+                  { index: true, element: page(<CloudOverview />) },
+                  { path: 'resources', element: page(<CloudResources />) },
+                  { path: 'findings', element: page(<CloudFindings />) },
+                  { path: 'costs', element: page(<CloudCosts />) },
+                  { path: 'architecture', element: page(<CloudArchitecture />) },
+                  { path: 'assessment', element: page(<CloudAssessment />) },
+                  { path: 'changes', element: page(<CloudChanges />) },
+                  { path: 'advisor', element: page(<CloudAdvisor />) },
+                  { path: 'scans', element: page(<CloudScans />) },
+                  { path: 'settings', element: page(<CloudSettings />) },
+                ],
+              },
+            ],
+          },
           { path: '*', element: page(<NotFound />) },
         ],
       },

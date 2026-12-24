@@ -164,7 +164,14 @@ export async function handleAuth(path: string, request: Request, db: D1Database)
   }
 
   if (path === '/api/me' && request.method === 'DELETE') {
-    await db.batch([db.prepare('DELETE FROM user_data WHERE user_id = ?').bind(user.id), db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(user.id), db.prepare('DELETE FROM users WHERE id = ?').bind(user.id)])
+    // Cloud connections and all of their data are removed by ON DELETE CASCADE from users; the audit log has no foreign key and is deleted explicitly.
+    await db.batch([
+      db.prepare('DELETE FROM user_data WHERE user_id = ?').bind(user.id),
+      db.prepare('DELETE FROM sessions WHERE user_id = ?').bind(user.id),
+      db.prepare('DELETE FROM cloud_connections WHERE user_id = ?').bind(user.id),
+      db.prepare('DELETE FROM cloud_audit_log WHERE user_id = ?').bind(user.id),
+      db.prepare('DELETE FROM users WHERE id = ?').bind(user.id),
+    ])
     return json({ ok: true }, 200, { 'set-cookie': cookieHeader('', 0) })
   }
 

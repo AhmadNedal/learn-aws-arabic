@@ -1,4 +1,4 @@
-import { Award, BookA, BookOpen, BriefcaseBusiness, CalendarDays, ClipboardCheck, FolderKanban, GraduationCap, LayoutDashboard, LayoutTemplate, Settings, Trophy, Workflow, type LucideIcon } from 'lucide-react'
+import { Award, BookA, BookOpen, BriefcaseBusiness, CalendarDays, ClipboardCheck, CloudCog, FolderKanban, GraduationCap, LayoutDashboard, LayoutTemplate, Settings, Trophy, Workflow, type LucideIcon } from 'lucide-react'
 import { t } from '@/localization'
 
 export interface NavItem {
@@ -19,6 +19,10 @@ export const navGroups: { title?: string; items: NavItem[] }[] = [
       { to: '/templates', label: t.nav.templates, icon: LayoutTemplate },
       { to: '/my-architectures', label: t.nav.myArchitectures, icon: FolderKanban },
     ],
+  },
+  {
+    title: t.cloud.nav.section,
+    items: [{ to: '/cloud', label: t.cloud.nav.home, icon: CloudCog }],
   },
   {
     title: t.nav.learnSection,

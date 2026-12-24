@@ -100,6 +100,7 @@ const PRIVATE: Record<string, string> = {
   '/achievements': 'الإنجازات',
   '/welcome': 'ابدأ رحلتك',
   '/share': 'تصميم مُشارَك',
+  '/cloud': 'ذكاء السحابة',
 }
 
 /** بيانات الصفحة حسب المسار. أي مسار غير معروف أو شخصي يُعلَّم بعدم الفهرسة */
@@ -119,6 +120,8 @@ export function seoFor(rawPath: string): SeoMeta {
       },
     )
 
+  // Every Cloud Intelligence page is account data and must never be indexed.
+  if (parts[0] === 'cloud') return page(path, title(PRIVATE['/cloud']), website.description, { noindex: true })
   if (PRIVATE[path] || (parts[0] === 'exams' && (parts[2] === 'run' || parts[2] === 'attempts'))) return page(path, title(PRIVATE[path] ?? 'الامتحانات التجريبية'), website.description, { noindex: true })
 
   switch (parts[0]) {

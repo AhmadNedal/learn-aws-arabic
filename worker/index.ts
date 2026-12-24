@@ -11,12 +11,21 @@ import { currentUser, handleAuth } from './auth.ts'
 import { ensureSchema, rateLimit, type D1Database } from './db.ts'
 import { clientIp, json, sameOrigin } from './http.ts'
 import { handleSync } from './sync.ts'
+import type { CloudEnv, WorkflowBinding } from './cloud/core.ts'
+import { handleCloud } from './cloud/router.ts'
 
-interface Env {
+export { ScanWorkflow } from './cloud/workflow.ts'
+
+interface Env extends Omit<CloudEnv, 'DB'> {
   ASSETS: { fetch: (request: Request) => Promise<Response> }
   DB?: D1Database
   ANTHROPIC_API_KEY?: string
   AI_MODEL?: string
+  SCAN_WORKFLOW?: WorkflowBinding
+}
+
+interface ExecutionContext {
+  waitUntil(p: Promise<unknown>): void
 }
 
 /** حدود استخدام الذكاء الاصطناعي حتى لا يُستنزف رصيد المفتاح */
@@ -30,7 +39,7 @@ async function aiAllowed(env: Env, request: Request, kind: keyof typeof AI_LIMIT
   return rateLimit(env.DB, `${kind}:${user ? user.id : clientIp(request)}`, limit, 3600)
 }
 
-async function api(url: URL, request: Request, env: Env): Promise<Response> {
+async function api(url: URL, request: Request, env: Env, exec: ExecutionContext | null): Promise<Response> {
   const path = url.pathname
   if (!sameOrigin(request)) return json({ error: 'forbidden' }, 403)
 
@@ -55,15 +64,23 @@ async function api(url: URL, request: Request, env: Env): Promise<Response> {
     return handleAuth(path, request, env.DB)
   }
 
+  if (path === '/api/cloud' || path.startsWith('/api/cloud/')) {
+    if (!env.DB) return json({ error: 'accounts_disabled' }, 503)
+    await ensureSchema(env.DB)
+    const user = await currentUser(env.DB, request)
+    if (!user) return json({ error: 'unauthorized' }, 401)
+    return handleCloud(path, request, { ...env, DB: env.DB }, user, exec)
+  }
+
   return json({ error: 'not_found' }, 404)
 }
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, exec?: ExecutionContext): Promise<Response> {
     const url = new URL(request.url)
     if (url.pathname.startsWith('/api/')) {
       try {
-        return await api(url, request, env)
+        return await api(url, request, env, exec ?? null)
       } catch (err) {
         console.error(err)
         return json({ error: 'server_error' }, 500)

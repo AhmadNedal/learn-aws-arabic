@@ -23,7 +23,8 @@
     </script>
     <script>
       // Microsoft Clarity: يشتغل على النطاق الحقيقي فقط، مش على التطوير المحلي أو المعاينة
-      if (location.hostname === 'aws.ahmadnedal.me') {
+      // Pages under /cloud show AWS account data, so session recording never starts there (CloudLayout also pauses it on client-side navigation)
+      if (location.hostname === 'aws.ahmadnedal.me' && !location.pathname.startsWith('/cloud')) {
         ;(function (c, l, a, r, i, t, y) {
           c[a] = c[a] || function () { (c[a].q = c[a].q || []).push(arguments) }
           t = l.createElement(r); t.async = 1; t.src = 'https://www.clarity.ms/tag/' + i

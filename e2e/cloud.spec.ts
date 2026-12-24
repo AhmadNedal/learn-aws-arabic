@@ -1,0 +1,81 @@
+import { expect, test, type Page } from '@playwright/test'
+
+const ROLE_ARN = 'arn:aws:iam::123456789012:role/SahabaCloudIntelligenceReadOnly'
+
+async function signUp(page: Page) {
+  const email = `e2e-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@example.com`
+  const res = await page.request.post('/api/auth/register', { data: { email, password: 'Sahaba-e2e-pass-1', name: 'E2E' } })
+  expect(res.ok()).toBeTruthy()
+}
+
+test('signed-out visitors are asked to sign in', async ({ page }) => {
+  await page.goto('/cloud')
+  await expect(page.getByRole('heading', { name: 'سجّل الدخول لربط حساب AWS' })).toBeVisible()
+  await expect(page.locator('html')).toHaveAttribute('dir', 'rtl')
+})
+
+test('connect an account, scan it and explore the results', async ({ page }) => {
+  const tab = (name: string) => page.getByRole('navigation', { name: 'ذكاء السحابة' }).getByRole('link', { name, exact: true })
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  await page.goto('/')
+  await signUp(page)
+
+  await page.goto('/cloud')
+  await expect(page.getByRole('heading', { name: 'حسابات AWS المرتبطة' })).toBeVisible()
+  await page.getByRole('button', { name: 'ربط حساب جديد' }).first().click()
+
+  await page.getByPlaceholder('مثال: حساب الإنتاج').fill('حساب الاختبار')
+  await page.getByRole('button', { name: 'متابعة' }).click()
+
+  await expect(page.getByRole('link', { name: 'تحميل قالب CloudFormation' })).toBeVisible()
+  await expect(page.getByText(/^sahaba-[0-9a-f-]{36}$/)).toBeVisible()
+  await expect(page.getByText(/صلاحية قراءة/)).toBeVisible()
+  await page.getByRole('button', { name: 'أنشأت الدور' }).click()
+
+  await page.getByLabel('Role ARN').fill('not-an-arn')
+  await expect(page.getByText(/الصيغة غير صحيحة/)).toBeVisible()
+  await page.getByLabel('Role ARN').fill(ROLE_ARN)
+  await page.getByRole('button', { name: 'تحقق من الاتصال' }).click()
+
+  await expect(page.getByRole('heading', { name: 'اختر المناطق التي تريد فحصها' })).toBeVisible()
+  await page.getByRole('button', { name: 'حفظ وبدء أول فحص' }).click()
+
+  await expect(page).toHaveURL(/\/cloud\/[0-9a-f-]{36}$/)
+  await expect(page.getByText('الفحص جارٍ').or(page.getByText('درجة الأمان'))).toBeVisible()
+  await expect(page.getByText('درجة الأمان').first()).toBeVisible({ timeout: 90_000 })
+  await expect(page.getByText('منفذ SSH مفتوح للإنترنت').first()).toBeVisible()
+
+  await tab('الملاحظات').click()
+  const ssh = page.getByRole('button', { name: /منفذ SSH مفتوح للإنترنت/ }).first()
+  await ssh.click()
+  await expect(page.getByText('الدليل من حسابك').first()).toBeVisible()
+  await expect(page.getByText('0.0.0.0/0').first()).toBeVisible()
+
+  await tab('الموارد').click()
+  await expect(page.getByRole('cell', { name: /web-1/ })).toBeVisible()
+  await page.getByRole('cell', { name: /web-1/ }).click()
+  await expect(page.getByText('الإعدادات المجمّعة')).toBeVisible()
+  await page.keyboard.press('Escape')
+
+  await tab('البنية').click()
+  await expect(page.locator('.react-flow__node').first()).toBeVisible()
+  await expect(page.locator('.react-flow__node-zone').first()).toBeVisible()
+
+  await tab('التقييم').click()
+  await expect(page.getByText('تقييم Well-Architected')).toBeVisible()
+  await expect(page.getByText('التميز التشغيلي')).toBeVisible()
+
+  await tab('الفحوصات').click()
+  await page
+    .getByRole('button', { name: /تفاصيل الخطوات/ })
+    .first()
+    .click()
+  await expect(page.getByRole('cell', { name: 'الشبكات' })).toBeVisible()
+
+  await tab('الإعدادات').click()
+  await page.getByRole('link', { name: 'طباعة / PDF' }).click()
+  await expect(page.getByRole('heading', { name: 'تقرير ذكاء السحابة' })).toBeVisible()
+
+  expect(errors).toEqual([])
+})
