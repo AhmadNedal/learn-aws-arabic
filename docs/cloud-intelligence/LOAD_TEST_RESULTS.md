@@ -224,6 +224,7 @@ and an isolate can serve several requests or steps at once, so per-step memory m
   - Memory is 128 MB per isolate.
   - `CLOUD_REQUEST_BUDGET` (default 900 per step) must stay below the plan's subrequest limit, confirmed on the account.
 - **Workflows:**
+  - Subrequests are limited per Workflow instance: 50 on Free, 10,000 by default on Paid. The first live scan hit the Free limit after about 50 requests; scans now give each collect stage its own instance (SYSTEM_ARCHITECTURE.md section 17).
   - One region uses about 28 steps, and 24 regions about 560. The default limit is 10,000 steps per instance.
   - Each step's CPU limit is the Worker's.
   - Step results are limited to 1 MiB.

@@ -28,6 +28,8 @@ export interface CloudEnv {
   /** Cancellation poll interval for running collectors in ms (default 5000). */
   CLOUD_CANCEL_POLL_MS?: string
   SCAN_WORKFLOW?: WorkflowBinding
+  /** 'false' runs every collect stage inside the scan's own Workflow instance instead of one instance per stage. */
+  CLOUD_FANOUT?: string
   ANTHROPIC_API_KEY?: string
   AI_MODEL?: string
 }

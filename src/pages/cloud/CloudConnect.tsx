@@ -5,7 +5,7 @@ import { PERMISSION_PROFILES, RoleArn, type PermissionProfile } from '@/cloud/mo
 import { Button } from '@/components/common/Button'
 import { Badge, Card, Ltr, PageHeader, Spinner, Toggle } from '@/components/common/ui'
 import { ErrorNote, Notice } from '@/components/cloud/common'
-import { cloudError } from '@/components/cloud/helpers'
+import { cloudError, saveTemplate } from '@/components/cloud/helpers'
 import { cloudApi, type CloudConnectionView } from '@/services/cloudApi'
 import { toast } from '@/store/uiStore'
 import { t } from '@/localization'
@@ -52,7 +52,17 @@ export default function CloudConnect() {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [actions, setActions] = useState<number | null>(null)
+  const [platformReady, setPlatformReady] = useState<boolean | null>(null)
+  const [downloading, setDownloading] = useState(false)
   const existing = params.get('id')
+
+  // Without the platform identity the server can build no template and validate no role, so the wizard stops early.
+  useEffect(() => {
+    cloudApi
+      .status()
+      .then((s) => setPlatformReady(s.platformConfigured))
+      .catch(() => setPlatformReady(null))
+  }, [])
 
   useEffect(() => {
     if (!existing) return
@@ -70,7 +80,7 @@ export default function CloudConnect() {
   }, [existing])
 
   useEffect(() => {
-    if (!conn || step !== 1) return
+    if (!conn || step !== 1 || platformReady === false) return
     cloudApi
       .template(conn.id)
       .then((tpl) => {
@@ -79,7 +89,20 @@ export default function CloudConnect() {
         setActions(stmt?.Action?.length ?? null)
       })
       .catch((err) => setError(cloudError(err)))
-  }, [conn, step])
+  }, [conn, step, platformReady])
+
+  const download = async () => {
+    if (!conn) return
+    setDownloading(true)
+    setError(null)
+    try {
+      await saveTemplate(conn.id, conn.templateVersion)
+    } catch (err) {
+      setError(cloudError(err))
+    } finally {
+      setDownloading(false)
+    }
+  }
 
   const arnValid = useMemo(() => RoleArn.safeParse(arn.trim()).success, [arn])
 
@@ -142,7 +165,12 @@ export default function CloudConnect() {
           </li>
         ))}
       </ol>
-      {error && (
+      {platformReady === false && (
+        <div className="mb-4">
+          <Notice tone="warning">{c.status.connectUnavailable}</Notice>
+        </div>
+      )}
+      {error && platformReady !== false && (
         <div className="mb-4">
           <ErrorNote text={error} />
         </div>
@@ -153,7 +181,7 @@ export default function CloudConnect() {
         </div>
       )}
 
-      {step === 0 && !existing && (
+      {step === 0 && !existing && platformReady !== false && (
         <Card className="space-y-6 p-6">
           <label className="block">
             <span className="mb-1.5 block text-sm font-medium">{w.nameLabel}</span>
@@ -197,16 +225,16 @@ export default function CloudConnect() {
         </Card>
       )}
 
-      {step === 1 && conn && (
+      {step === 1 && conn && platformReady !== false && (
         <Card className="space-y-6 p-6">
           <div>
             <h2 className="text-lg font-semibold">{w.roleTitle}</h2>
             <p className="mt-1 text-sm leading-relaxed text-muted">{w.roleText}</p>
           </div>
-          <a href={cloudApi.templateUrl(conn.id)} download className="inline-flex h-10 items-center gap-2 rounded-xl bg-aws px-4 text-sm font-medium text-[#151005] hover:bg-[#ffad33]">
-            <Download className="size-4" />
+          <button type="button" onClick={download} disabled={downloading} className="inline-flex h-10 items-center gap-2 rounded-xl bg-aws px-4 text-sm font-medium text-[#151005] hover:bg-[#ffad33] disabled:opacity-60">
+            {downloading ? <Loader2 className="size-4 animate-spin" /> : <Download className="size-4" />}
             {w.download}
-          </a>
+          </button>
           <ol className="list-decimal space-y-1.5 ps-5 text-sm leading-relaxed">
             {w.consoleSteps.map((s) => (
               <li key={s}>{s}</li>
@@ -280,6 +308,11 @@ export default function CloudConnect() {
                 )
               })}
             </div>
+            {regions.length > 1 && (
+              <div className="mt-3">
+                <Notice tone="warning">{w.firstScanOneRegion}</Notice>
+              </div>
+            )}
           </div>
           {(conn.profiles.includes('cost') || conn.profiles.includes('performance')) && (
             <div className="space-y-3">

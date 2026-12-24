@@ -25,7 +25,7 @@ export default function CloudHome() {
         title={c.home.title}
         subtitle={c.home.subtitle}
         actions={
-          <Button variant="primary" icon={<Plus className="size-4" />} onClick={add}>
+          <Button variant="primary" icon={<Plus className="size-4" />} onClick={add} disabled={data ? !data.status.platformConfigured : false}>
             {c.home.add}
           </Button>
         }
@@ -61,7 +61,7 @@ export default function CloudHome() {
                   </li>
                 ))}
               </ul>
-              <Button variant="primary" icon={<Plus className="size-4" />} onClick={add}>
+              <Button variant="primary" icon={<Plus className="size-4" />} onClick={add} disabled={data ? !data.status.platformConfigured : false}>
                 {c.home.add}
               </Button>
             </div>

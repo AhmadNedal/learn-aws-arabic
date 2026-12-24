@@ -35,13 +35,14 @@ npx wrangler secret put SAHABA_BROKER_ROLE_ARN   # arn:aws:iam::<SAHABA_ACCOUNT_
 - `alias` for `@aws-sdk/xml-builder` (see TESTING.md).
 - `workflows` binding `SCAN_WORKFLOW` with class `ScanWorkflow`.
 
-Workflows limits depend on the Cloudflare plan. Each collector runs as its own step, and each step parses AWS XML/JSON responses and writes to D1. The Workers Free plan (10 ms CPU, 50 subrequests per invocation) is not expected to be sufficient; plan on Workers Paid and validate the actual limits of the account before announcing the feature.
+Workflows limits depend on the Cloudflare plan. Each collector runs as its own step, and each step parses AWS XML/JSON responses and writes to D1. The Workers Free plan (10 ms CPU per step, 50 subrequests per Workflow instance) is not sufficient for real accounts (confirmed by the first live scan; SYSTEM_ARCHITECTURE.md section 17); plan on Workers Paid and validate the actual limits of the account before announcing the feature.
 
 Optional variables:
 
 - `CLOUD_REQUEST_BUDGET` (default 900): maximum AWS HTTP requests, retries included, per collector step. Keep it below the plan's subrequest limit. A step that reaches it is recorded as `partial` or `failed` with the error code `request_budget`.
 - `CLOUD_MAX_RESOURCES` (default 5000): maximum stored resources per connection. Beyond it, stages are recorded as `partial` with `inventory_limit`. Persistence and analysis are now bounded, and a 20,000-resource scan fits a 96 MB old-space cap in Node.js (LOAD_TEST_RESULTS.md). The default stays conservative until memory on Cloudflare is observed: an isolate's 128 MB is shared by every request it serves. Raise it only after the pilot shows no `exceededMemory` outcomes.
 - `CLOUD_CANCEL_POLL_MS` (default 5000): how often a running collector checks for cancellation.
+- `CLOUD_FANOUT` (default on): each collect stage runs in its own Workflow instance, because Cloudflare limits subrequests per Workflow instance (50 on Workers Free, 10,000 by default on Paid). Set `false` to run all stages in the scan's instance.
 - Per-step measurements (duration, AWS request accounting, D1 queries, D1 rows read and written, payload sizes, executions) are stored in `cloud_step_metrics`, logged as `scan_step`, and returned by `GET /api/cloud/scans/:id` (`requests`, `steps`). Each finished scan also logs one `scan_requests` summary. Review them after the first live scans; `scripts/cloudflare-validation.ts` collects them.
 - Never set `CLOUD_INLINE_SCANS`, `CLOUD_AWS_ENDPOINT` or `CLOUD_ALLOW_ENDPOINT_OVERRIDE` in production.
 

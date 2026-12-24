@@ -1,8 +1,8 @@
 /**
  * Scan orchestration. A scan is a list of durable steps:
  *   plan -> collect (one step per region x collector) -> reconcile -> metrics -> costs -> analyze -> finalize
- * Each step is small enough for one Worker invocation and returns only a short summary,
- * so it runs unchanged inside a Cloudflare Workflow (production) or inline (local development).
+ * Each step is small enough for one Worker invocation and returns only a short summary, so it runs unchanged inside a
+ * Cloudflare Workflow (production, with one instance per collect stage: fanOutStages) or inline (local development).
  */
 import type { CollectionStatus, PermissionProfile } from '../../src/cloud/model.ts'
 import type { D1Database } from '../db.ts'
@@ -10,13 +10,26 @@ import { runAnalysis } from './analysis.ts'
 import { assumeCustomerRole, collectorContext, requestBudgetFor, type CustomerSession, type RequestBudget } from './aws.ts'
 import { countingDb, type DbCounters } from './instrument.ts'
 import { collectorById, collectorsFor, DEFAULT_REGIONS, HOME_REGION } from './collectors/registry.ts'
-import { audit, awsErrorName, classifyAwsError, CloudError, type CloudEnv, log, newId } from './core.ts'
+import { audit, awsErrorName, classifyAwsError, CloudError, type CloudEnv, log, newId, type WorkflowBinding } from './core.ts'
 import { getConnection, getConnectionById } from './connections.ts'
 import { persistStage, reconcileRemovals, loadResources } from './inventory.ts'
 import { collectCosts, collectMetrics, METRIC_TYPES } from './telemetry.ts'
 
+export type StageResult = { region: string; collector: string; status: CollectionStatus }
+
 export interface StepRunner {
   do<T>(name: string, fn: () => Promise<T>): Promise<T>
+  /**
+   * Optional: runs every collect stage somewhere else and returns their statuses (null when the scan was cancelled).
+   * The Workflow adapter uses this to give each stage its own Workflow instance (fanOutStages).
+   */
+  fanOut?(plan: Plan): Promise<StageResult[] | null>
+}
+
+/** Durable step primitives of a Cloudflare Workflow, as used by fanOutStages. */
+export interface DurableStep {
+  do<T>(name: string, fn: () => Promise<T>): Promise<T>
+  sleep(name: string, durationMs: number): Promise<void>
 }
 
 export const inlineRunner: StepRunner = { do: (_name, fn) => fn() }
@@ -187,7 +200,7 @@ export function resetSessions() {
   sessions.clear()
 }
 
-interface Plan {
+export interface Plan {
   connectionId: string
   accountId: string
   roleArn: string
@@ -442,20 +455,23 @@ export async function runScan(env: CloudEnv, scanId: string, step: StepRunner) {
   )
   if (!plan) return
 
-  const results: { region: string; collector: string; status: CollectionStatus }[] = []
-  for (const s of plan.stages) {
-    const name = `collect:${s.region}:${s.collector}`
-    const r = await step.do(name, () =>
-      measured(env, scanId, name, async (m) => {
-        if (await cancelled(m.env.DB, scanId)) return null
-        return collectStage(m, plan, scanId, s.region, s.collector)
-      }),
-    )
-    if (!r || r.cancelled) {
+  let results: StageResult[] = []
+  if (step.fanOut) {
+    const r = await step.fanOut(plan)
+    if (!r) {
       await finish(db, scanId, 'cancelled', null)
       return
     }
-    results.push({ ...s, status: r.status })
+    results = r
+  } else {
+    for (const s of plan.stages) {
+      const r = await runStage(env, scanId, plan, s.region, s.collector, step)
+      if (!r || r.cancelled) {
+        await finish(db, scanId, 'cancelled', null)
+        return
+      }
+      results.push({ ...s, status: r.status })
+    }
   }
 
   await step.do('reconcile', () =>
@@ -574,6 +590,104 @@ export async function runScan(env: CloudEnv, scanId: string, step: StepRunner) {
   )
 }
 
+/** One collect stage as one durable step. */
+export function runStage(env: CloudEnv, scanId: string, plan: Plan, region: string, collector: string, step: Pick<StepRunner, 'do'>) {
+  const name = `collect:${region}:${collector}`
+  return step.do(name, () =>
+    measured(env, scanId, name, async (m) => {
+      if (await cancelled(m.env.DB, scanId)) return null
+      return collectStage(m, plan, scanId, region, collector)
+    }),
+  )
+}
+
+/**
+ * Body of a stage Workflow instance. If the step fails even after its retries, the stage is recorded as failed, so the
+ * parent never waits for a stage that will not report.
+ */
+export async function runStageInstance(env: CloudEnv, scanId: string, plan: Plan, region: string, collector: string, step: Pick<StepRunner, 'do'>) {
+  try {
+    await runStage(env, scanId, plan, region, collector, step)
+  } catch (err) {
+    log.error('stage_instance_failed', { scanId, region, collector, error: awsErrorName(err), detail: errorDetail(err) })
+    await recordStage(env.DB, scanId, region, collector, 'failed', 0, 'stage_error', Date.now())
+  }
+}
+
+/** Longest time the parent waits for stage instances before recording the missing ones as failed. */
+export const FANOUT_MAX_WAIT_MS = 30 * 60_000
+
+/**
+ * Fan-out: each collect stage runs in its own Workflow instance (id `<scanId>-<index>`), and the parent waits for the stage
+ * rows. Cloudflare counts subrequests per Workflow instance (50 on Workers Free, 10,000 by default on Paid), so one instance
+ * per stage keeps every instance far below the limit, and stages run in parallel. Creating instances is idempotent on retry.
+ */
+export async function fanOutStages(env: CloudEnv, scanId: string, plan: Plan, step: DurableStep, binding: WorkflowBinding, pollMs = 3_000, maxWaitMs = FANOUT_MAX_WAIT_MS): Promise<StageResult[] | null> {
+  const db = env.DB
+  const lite: Plan = { ...plan, stages: [] }
+  await step.do('spawn', async () => {
+    for (const [i, s] of plan.stages.entries()) {
+      const id = `${scanId}-${i}`
+      try {
+        await binding.create({ id, params: { scanId, mode: 'stage', region: s.region, collector: s.collector, plan: lite } })
+      } catch (err) {
+        // A retried spawn step finds instances it created before; anything else is a real failure.
+        try {
+          await binding.get(id)
+        } catch {
+          throw err
+        }
+      }
+    }
+    return { spawned: plan.stages.length }
+  })
+  const polls = Math.ceil(maxWaitMs / pollMs)
+  for (let n = 0; n < polls; n++) {
+    const st = await step.do(`wait:${n}`, async () => {
+      const row = await db.prepare('SELECT COUNT(*) AS n FROM cloud_scan_stages WHERE scan_id = ?').bind(scanId).first<{ n: number }>()
+      return { done: row?.n ?? 0, cancelled: await cancelled(db, scanId) }
+    })
+    if (st.cancelled) return null
+    if (st.done >= plan.stages.length) break
+    await step.sleep(`sleep:${n}`, pollMs)
+  }
+  return step.do('collect-results', async () => {
+    const rows = await db.prepare('SELECT region, collector, status FROM cloud_scan_stages WHERE scan_id = ?').bind(scanId).all<StageResult>()
+    const seen = new Set(rows.results.map((r) => `${r.region}|${r.collector}`))
+    const missing = plan.stages.filter((s) => !seen.has(`${s.region}|${s.collector}`))
+    // Stages that never reported are recorded as failed, so the scan ends with an honest partial status.
+    for (const s of missing) await recordStage(db, scanId, s.region, s.collector, 'failed', 0, 'timeout', Date.now())
+    return [...rows.results, ...missing.map((s) => ({ ...s, status: 'failed' as CollectionStatus }))]
+  })
+}
+
+/** Writes a stage row and recomputes progress from the stage table (never incremented, so retries cannot double count). */
+async function recordStage(db: D1Database, scanId: string, region: string, collector: string, status: CollectionStatus, count: number, errorCode: string | null, started: number) {
+  await db.batch([
+    db
+      .prepare('INSERT OR REPLACE INTO cloud_scan_stages (scan_id, region, collector, status, item_count, error_code, started_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(scanId, region, collector, status, count, errorCode, started, Date.now()),
+    db
+      .prepare(
+        "UPDATE cloud_scans SET collectors_done = (SELECT COUNT(*) FROM cloud_scan_stages WHERE scan_id = ?1), collectors_failed = (SELECT COUNT(*) FROM cloud_scan_stages WHERE scan_id = ?1 AND status IN ('failed', 'insufficient_permission')) WHERE id = ?1",
+      )
+      .bind(scanId),
+  ])
+}
+
+/**
+ * A short, safe description of a failure for logs: platform errors (for example Cloudflare's subrequest limit) keep their
+ * message; AWS errors keep only their HTTP status, since their messages can name principals and resources.
+ */
+export function errorDetail(err: unknown): string | null {
+  const e = err as { message?: string; $metadata?: { httpStatusCode?: number } }
+  if (!e || typeof e !== 'object') return null
+  if (e.$metadata) return e.$metadata.httpStatusCode ? `http ${e.$metadata.httpStatusCode}` : null
+  return typeof e.message === 'string' ? e.message.replace(/A[KS]IA[0-9A-Z]{12,}/g, '[key]').slice(0, 200) : null
+}
+
+const isSubrequestLimit = (err: unknown) => /subrequest/i.test(String((err as { message?: string })?.message ?? ''))
+
 async function collectStage({ env, budget }: StepMeasure, plan: Plan, scanId: string, region: string, collectorId: string): Promise<{ status: CollectionStatus; count: number; cancelled: boolean }> {
   const db = env.DB
   const collector = collectorById(collectorId)!
@@ -627,6 +741,7 @@ async function collectStage({ env, budget }: StepMeasure, plan: Plan, scanId: st
       status = 'partial'
       errorCode = out.warnings[0] ? safeCode(out.warnings[0].split(':').pop() ?? '') : 'truncated'
       if (out.warnings.some((w) => w.includes('RequestBudgetExceeded'))) errorCode = 'request_budget'
+      if (out.warnings.some((w) => w.includes('SubrequestLimit'))) errorCode = 'subrequest_limit'
     }
   } catch (err) {
     const name = awsErrorName(err)
@@ -637,22 +752,12 @@ async function collectStage({ env, budget }: StepMeasure, plan: Plan, scanId: st
     } else {
       const kind = classifyAwsError(err)
       status = kind === 'access_denied' ? 'insufficient_permission' : kind === 'region_disabled' ? 'skipped' : 'failed'
-      errorCode = err instanceof CloudError ? err.code : name === 'RequestBudgetExceeded' ? 'request_budget' : safeCode(name)
+      errorCode = err instanceof CloudError ? err.code : name === 'RequestBudgetExceeded' ? 'request_budget' : isSubrequestLimit(err) ? 'subrequest_limit' : safeCode(name)
     }
-    log.warn('collector_failed', { scanId, region, collector: collectorId, error: errorCode })
+    log.warn('collector_failed', { scanId, region, collector: collectorId, error: errorCode, detail: errorDetail(err) })
   } finally {
     clearInterval(poll)
   }
-  // Progress counters are recomputed from the stage table, so a retried step can never double count.
-  await db.batch([
-    db
-      .prepare('INSERT OR REPLACE INTO cloud_scan_stages (scan_id, region, collector, status, item_count, error_code, started_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .bind(scanId, region, collectorId, status, count, errorCode, started, Date.now()),
-    db
-      .prepare(
-        "UPDATE cloud_scans SET collectors_done = (SELECT COUNT(*) FROM cloud_scan_stages WHERE scan_id = ?1), collectors_failed = (SELECT COUNT(*) FROM cloud_scan_stages WHERE scan_id = ?1 AND status IN ('failed', 'insufficient_permission')) WHERE id = ?1",
-      )
-      .bind(scanId),
-  ])
+  await recordStage(db, scanId, region, collectorId, status, count, errorCode, started)
   return { status, count, cancelled: errorCode === 'cancelled' }
 }

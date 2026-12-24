@@ -362,3 +362,37 @@ counted at all, and one S3 Control operation in the emulator never reached HTTP.
 equal the proxy's count in every load-test run, including the retried-steps runs (LOAD_TEST_RESULTS.md). The local HTTP-server
 tests (`test/cloud/accounting.test.ts`) check throttling, retry exhaustion, client errors, pagination, budget exhaustion,
 cancellation and STS separately.
+
+## 17. Stage fan-out and the first live scan (2026-12-24)
+
+**Live finding.** The first scan of a real AWS account ran on Workers Free. It stopped after about 50 AWS requests in both
+attempts: every later stage failed instantly with a generic `Error`, at the same point each time. Cloudflare limits subrequests
+**per Workflow instance**: 50 on Workers Free, and 10,000 by default on Workers Paid (Workflows limits page). The earlier
+assumption in this document, that every step gets its own subrequest budget, was wrong.
+
+**Fan-out.** The scan's Workflow instance (id = scan id) plans and then starts one instance of the same `ScanWorkflow` class per
+collect stage (id `<scan id>-<index>`, `params.mode = 'stage'`). Each stage instance runs one stage (`runStageInstance`): it
+assumes the role (up to 3 STS requests) and makes that collector's requests, so it stays within its own instance limit. The
+parent polls the stage table between `step.sleep` calls. When every stage has reported, it continues with reconciliation,
+analysis and finalization as before.
+
+- **Idempotent spawning.** A retried spawn step finds the instances it already created.
+- **Failed stages.** A stage instance whose step fails after its retries records the stage as failed (`stage_error`). A stage
+  that never reports within 30 minutes is recorded as failed (`timeout`).
+- **Cancellation.** The parent stops waiting and the scan ends `cancelled`. Stage instances that start later see the flag and do
+  nothing.
+- **Parallelism.** Stages now run in parallel. The per-connection inventory cap is therefore approximate when several stages of
+  one scan finish at the same moment.
+- **Turning it off.** `CLOUD_FANOUT=false` restores the old behavior, with every stage inside the scan instance.
+
+**Remaining limits on Workers Free.** A single stage that needs more than about 47 requests still stops; S3 makes about 10 per
+bucket. Such stages are now reported as `subrequest_limit` with an Arabic explanation instead of `Error`. The Free plan's 10 ms of
+CPU per step is another limit, and it has not been measured. Workers Paid remains the supported plan.
+
+**Verification.**
+
+- Mocked tests: fan-out gives the same result as running every stage in the scan instance; a retried spawn is safe; a missing
+  stage is recorded as failed; cancellation stops the wait.
+- Local Workflows runtime (wrangler dev): a scan of the 1,000-resource seed gave the same 1,019 resources and 2,160 findings as
+  before, with stages in parallel.
+- Not yet run on Cloudflare.

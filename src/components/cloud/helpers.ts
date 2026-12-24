@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { SERVICE_OF_TYPE } from '@/cloud/architecture'
 import { ApiError } from '@/services/accountService'
+import { cloudApi } from '@/services/cloudApi'
 import { t } from '@/localization'
 
 const c = t.cloud
@@ -14,6 +15,20 @@ export function cloudError(err: unknown): string {
 }
 
 /** Small data hook: loads on mount and whenever deps change; reload() refetches on demand. */
+/**
+ * Downloads the CloudFormation template through the API and saves it from memory. A server error (for example, the platform
+ * identity is not configured) is thrown to the caller and shown in the page, instead of surfacing as a failed browser download.
+ */
+export async function saveTemplate(connectionId: string, version: number) {
+  const tpl = await cloudApi.template(connectionId)
+  const url = URL.createObjectURL(new Blob([JSON.stringify(tpl, null, 2)], { type: 'application/json' }))
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `sahaba-readonly-role-v${version}.json`
+  a.click()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
 export function useCloudData<T>(load: () => Promise<T>, deps: unknown[]) {
   const [data, setData] = useState<T | null>(null)
   const [error, setError] = useState<string | null>(null)

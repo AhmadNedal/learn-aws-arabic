@@ -10,7 +10,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { resetCredentialCache } from '../../worker/cloud/aws.ts'
 import type { CloudEnv } from '../../worker/cloud/core.ts'
 import { MAX_PAGES } from '../../worker/cloud/collectors/common.ts'
-import { resetSessions, runScan, scanAccounting, startScan, type StepRunner } from '../../worker/cloud/scan.ts'
+import { fanOutStages, resetSessions, runScan, runStageInstance, scanAccounting, startScan, type DurableStep, type StepRunner } from '../../worker/cloud/scan.ts'
+import type { WorkflowBinding } from '../../worker/cloud/core.ts'
 import type { D1Database } from '../../worker/db.ts'
 import { mockAllClients } from '../helpers/aws-mocks.ts'
 import { call, mockSts, testEnv, USER_A, USER_B } from '../helpers/env.ts'
@@ -273,5 +274,93 @@ describe('pilot: isolation and history', () => {
     // One added event per VPC, each in the scan that first saw it (the synthetic history makes every scan record changes).
     const vpcAdds = (added.data.changes as { uid: string; scanId: string }[]).filter((x) => x.uid.includes(':ec2.vpc:'))
     expect(vpcAdds.map((x) => x.uid.split(':').pop()).sort()).toEqual(['vpc-0', 'vpc-1', 'vpc-2', 'vpc-3'])
+  })
+})
+
+describe('pilot: Workflow fan-out', () => {
+  /** A fake Workflow binding: each created instance runs its stage asynchronously, like a separate instance would. */
+  function fakeBinding(env: CloudEnv, opts: { drop?: number } = {}) {
+    const created: string[] = []
+    const pending: Promise<void>[] = []
+    const binding: WorkflowBinding = {
+      async create({ id, params }) {
+        if (created.includes(id!)) throw new Error('instance already exists')
+        created.push(id!)
+        const p = params as { scanId: string; region: string; collector: string; plan: Parameters<typeof runStageInstance>[2] }
+        if (opts.drop !== undefined && created.length - 1 === opts.drop) return { id: id! }
+        pending.push(new Promise((r) => setTimeout(r, 5)).then(() => runStageInstance(env, p.scanId, p.plan, p.region, p.collector, { do: (_n, fn) => fn() })))
+        return { id: id! }
+      },
+      async get(id) {
+        if (!created.includes(id)) throw new Error('not found')
+        return { terminate: async () => undefined }
+      },
+    }
+    return { binding, created, pending }
+  }
+  const durable = (): DurableStep & { names: string[] } => {
+    const names: string[] = []
+    return { names, do: (name, fn) => (names.push(name), fn()), sleep: async () => new Promise((r) => setTimeout(r, 5)) }
+  }
+
+  async function queued(env: CloudEnv, conn: string) {
+    const id = crypto.randomUUID()
+    await env.DB.prepare("INSERT INTO cloud_scans (id, connection_id, status, phase, regions, requested_by, created_at) VALUES (?, ?, 'queued', 'queued', '[\"us-east-1\"]', 'user-a', ?)").bind(id, conn, Date.now()).run()
+    return id
+  }
+
+  it('runs every stage in its own instance and gives the same result as running them in the scan instance', async () => {
+    const env = await testEnv()
+    const c = await connect(env)
+    mocks.EC2Client.on(DescribeVpcsCommand).resolves({ Vpcs: [{ VpcId: 'vpc-1' }, { VpcId: 'vpc-2' }] })
+    const inlineId = await queued(env, c.id)
+    await runScan(env, inlineId, { do: (_n, fn) => fn() })
+    const inline = await call(env, USER_A, 'GET', `/api/cloud/scans/${inlineId}`)
+
+    const fanId = await queued(env, c.id)
+    const { binding, created } = fakeBinding(env)
+    const step = durable()
+    await runScan(env, fanId, { do: step.do, fanOut: (plan) => fanOutStages(env, fanId, plan, step, binding, 5) })
+    const fan = await call(env, USER_A, 'GET', `/api/cloud/scans/${fanId}`)
+    expect(created).toHaveLength(fan.data.scan.collectorsTotal)
+    expect(created.every((id, i) => id === `${fanId}-${i}`)).toBe(true)
+    expect(fan.data.scan).toMatchObject({ status: inline.data.scan.status, resourceCount: inline.data.scan.resourceCount, findingCount: inline.data.scan.findingCount, collectorsDone: inline.data.scan.collectorsTotal })
+    expect(step.names.filter((n) => n.startsWith('collect:'))).toEqual([])
+  })
+
+  it('tolerates a retried spawn step and records a stage that never reports as failed', async () => {
+    const env = await testEnv()
+    const c = await connect(env)
+    const id = await queued(env, c.id)
+    const { binding, created } = fakeBinding(env, { drop: 0 })
+    const step = durable()
+    let plan: Parameters<NonNullable<StepRunner['fanOut']>>[0] | null = null
+    await runScan(env, id, {
+      do: step.do,
+      fanOut: async (p) => {
+        plan = p
+        // Spawn twice, as a retried step would: the second pass must not fail on existing instances.
+        await fanOutStages(env, id, { ...p, stages: p.stages.slice(0, 2) }, step, binding, 5, 50).catch(() => null)
+        return fanOutStages(env, id, p, step, binding, 5, 500)
+      },
+    })
+    expect(new Set(created).size).toBe(created.length)
+    const dropped = await env.DB.prepare('SELECT status, error_code FROM cloud_scan_stages WHERE scan_id = ? AND collector = ?').bind(id, plan!.stages[0].collector).first()
+    expect(dropped).toEqual({ status: 'failed', error_code: 'timeout' })
+    const scan = await env.DB.prepare('SELECT status FROM cloud_scans WHERE id = ?').bind(id).first<{ status: string }>()
+    expect(scan!.status).toBe('partial')
+  })
+
+  it('stops waiting and cancels the scan when cancellation is requested', async () => {
+    const env = await testEnv()
+    const c = await connect(env)
+    const id = await queued(env, c.id)
+    const step = durable()
+    const binding: WorkflowBinding = { create: async ({ id: i }) => ({ id: i! }), get: async () => ({ terminate: async () => undefined }) }
+    setTimeout(() => void env.DB.prepare('UPDATE cloud_scans SET cancel_requested = 1 WHERE id = ?').bind(id).run(), 20)
+    await runScan(env, id, { do: step.do, fanOut: (plan) => fanOutStages(env, id, plan, step, binding, 5) })
+    const scan = await env.DB.prepare('SELECT status FROM cloud_scans WHERE id = ?').bind(id).first<{ status: string }>()
+    expect(scan!.status).toBe('cancelled')
+    expect(step.names).not.toContain('analyze')
   })
 })

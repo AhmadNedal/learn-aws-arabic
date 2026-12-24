@@ -10,6 +10,12 @@ import { useWorkspace } from './workspaceContext'
 const c = t.cloud
 const k = c.scan
 
+/** Known codes are explained in Arabic with the code kept for support; unknown codes (AWS error names) are shown as is. */
+function StageReason({ code }: { code: string }) {
+  const text = (c.errors as Record<string, string>)[code]
+  return text ? <span title={code}>{text}</span> : <Ltr className="font-mono">{code}</Ltr>
+}
+
 const tone = (s: string) =>
   (s === 'succeeded' ? 'success' : s === 'partial' || s === 'skipped' ? 'warning' : s === 'failed' || s === 'insufficient_permission' ? 'danger' : 'neutral') as 'success' | 'warning' | 'danger' | 'neutral'
 
@@ -44,7 +50,7 @@ function Stages({ scan }: { scan: ScanView }) {
                 <Badge tone={tone(s.status)}>{k.stage[s.status]}</Badge>
               </td>
               <td className="px-3 py-1.5 tabular-nums">{s.itemCount}</td>
-              <td className="px-3 py-1.5">{s.errorCode ? <Ltr className="font-mono">{s.errorCode}</Ltr> : '—'}</td>
+              <td className="px-3 py-1.5">{s.errorCode ? <StageReason code={s.errorCode} /> : '—'}</td>
               <td className="px-3 py-1.5 tabular-nums">
                 <Ltr>{`${((s.finishedAt - s.startedAt) / 1000).toFixed(1)}s`}</Ltr>
               </td>

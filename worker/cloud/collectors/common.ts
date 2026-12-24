@@ -296,7 +296,8 @@ export async function forEachLimited<T>(items: T[], limit: number, fn: (item: T)
         await fn(item)
       } catch (err) {
         out.partial = true
-        const name = (err as { name?: string })?.name ?? 'Error'
+        // The platform's subrequest limit surfaces as a plain Error; name it so the stage can explain it.
+        const name = /subrequest/i.test(String((err as { message?: string })?.message ?? '')) ? 'SubrequestLimit' : ((err as { name?: string })?.name ?? 'Error')
         if (out.warnings.length < 20) out.warnings.push(`${label}:${name}`)
       }
     }

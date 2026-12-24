@@ -4,7 +4,7 @@ import { Download, FileJson, Printer, ShieldCheck, Trash2 } from 'lucide-react'
 import { Button, ButtonLink } from '@/components/common/Button'
 import { Card, Ltr, SectionTitle, Toggle } from '@/components/common/ui'
 import { Notice } from '@/components/cloud/common'
-import { cloudError } from '@/components/cloud/helpers'
+import { cloudError, saveTemplate } from '@/components/cloud/helpers'
 import { cloudApi } from '@/services/cloudApi'
 import { ask, toast } from '@/store/uiStore'
 import { t } from '@/localization'
@@ -121,10 +121,9 @@ export default function CloudSettings() {
             <Button variant="secondary" icon={<ShieldCheck className="size-4" />} disabled={busy} onClick={() => run(() => cloudApi.validate(connection.id, arn.trim()), c.wizard.validated)}>
               {k.revalidate}
             </Button>
-            <a href={cloudApi.templateUrl(connection.id)} download className="inline-flex h-10 items-center gap-2 rounded-xl border border-line-strong px-4 text-sm hover:bg-tint/[0.04]">
-              <Download className="size-4" />
+            <Button variant="secondary" icon={<Download className="size-4" />} disabled={busy} onClick={() => saveTemplate(connection.id, connection.templateVersion).catch((err) => toast(cloudError(err), 'error'))}>
               {k.downloadAgain}
-            </a>
+            </Button>
           </div>
           {connection.templateOutdated && <Notice tone="warning">{k.templateOutdated}</Notice>}
           {connection.externalId && (

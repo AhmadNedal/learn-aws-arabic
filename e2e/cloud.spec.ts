@@ -28,7 +28,10 @@ test('connect an account, scan it and explore the results', async ({ page }) => 
   await page.getByPlaceholder('مثال: حساب الإنتاج').fill('حساب الاختبار')
   await page.getByRole('button', { name: 'متابعة' }).click()
 
-  await expect(page.getByRole('link', { name: 'تحميل قالب CloudFormation' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'تحميل قالب CloudFormation' })).toBeVisible()
+  const download = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'تحميل قالب CloudFormation' }).click()
+  expect((await download).suggestedFilename()).toBe('sahaba-readonly-role-v1.json')
   await expect(page.getByText(/^sahaba-[0-9a-f-]{36}$/)).toBeVisible()
   await expect(page.getByText(/صلاحية قراءة/)).toBeVisible()
   await page.getByRole('button', { name: 'أنشأت الدور' }).click()
