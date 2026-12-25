@@ -223,6 +223,20 @@ describe('end-to-end scan (mocked AWS)', () => {
     expect(c.data.connection.status).toBe('error')
   })
 
+  it('fails only the scan when the platform identity is missing, leaving the connection active', async () => {
+    const env = await testEnv()
+    const id = await activeConnection(env)
+    resetSessions()
+    resetCredentialCache()
+    delete (env as { SAHABA_AWS_SECRET_ACCESS_KEY?: string }).SAHABA_AWS_SECRET_ACCESS_KEY
+    const s = await scan(env, id)
+    expect(s.scan.status).toBe('failed')
+    expect(s.scan.error).toBe('platform_not_configured')
+    const c = await call(env, USER_A, 'GET', `/api/cloud/connections/${id}`)
+    expect(c.data.connection.status).toBe('active')
+    expect(c.data.connection.lastError).toBeNull()
+  })
+
   it('prevents concurrent scans, supports cancel, and isolates scans between users', async () => {
     const env = await testEnv({ CLOUD_INLINE_SCANS: 'true' })
     const id = await activeConnection(env)

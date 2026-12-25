@@ -408,6 +408,9 @@ export async function scanAccounting(db: D1Database, scanId: string) {
   }
 }
 
+/** Session errors caused by the customer's role or account, which need the customer to act before the next scan. */
+const CUSTOMER_CONNECTION_ERRORS = new Set<string>(['assume_role_denied', 'account_mismatch'])
+
 export async function runScan(env: CloudEnv, scanId: string, step: StepRunner) {
   const db = env.DB
 
@@ -428,7 +431,8 @@ export async function runScan(env: CloudEnv, scanId: string, step: StepRunner) {
       } catch (err) {
         const code = err instanceof CloudError ? err.code : 'aws_error'
         await finish(d, scanId, 'failed', code)
-        await d.prepare("UPDATE cloud_connections SET status = 'error', last_error = ?, updated_at = ? WHERE id = ?").bind(code, Date.now(), c.id).run()
+        // Only failures the customer must fix mark the connection. Platform misconfiguration and transient AWS errors fail this scan alone.
+        if (CUSTOMER_CONNECTION_ERRORS.has(code)) await d.prepare("UPDATE cloud_connections SET status = 'error', last_error = ?, updated_at = ? WHERE id = ?").bind(code, Date.now(), c.id).run()
         return null
       }
       const regions = JSON.parse(scan.regions) as string[]
