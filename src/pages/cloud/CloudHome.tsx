@@ -1,5 +1,5 @@
 import { Link, useNavigate } from 'react-router'
-import { CheckCircle2, CloudCog, Plus, ShieldCheck } from 'lucide-react'
+import { Activity, CheckCircle2, CloudCog, Lightbulb, Plus, ShieldCheck } from 'lucide-react'
 import { Button } from '@/components/common/Button'
 import { Badge, EmptyState, Ltr, PageHeader, Spinner } from '@/components/common/ui'
 import { ErrorNote, Notice } from '@/components/cloud/common'
@@ -39,6 +39,18 @@ export default function CloudHome() {
         </Notice>
         {data && !data.status.platformConfigured && <Notice tone="warning">{c.status.platformMissing}</Notice>}
         {data && data.status.platformConfigured && !data.status.scansAvailable && <Notice tone="warning">{c.status.scansMissing}</Notice>}
+        <div className="flex flex-wrap gap-4 text-sm">
+          <Link to="/cloud/examples" className="inline-flex items-center gap-1.5 text-accent hover:underline">
+            <Lightbulb className="size-4" />
+            {c.links.examples}
+          </Link>
+          {data?.status.operator && (
+            <Link to="/cloud/admin" className="inline-flex items-center gap-1.5 text-accent hover:underline">
+              <Activity className="size-4" />
+              {c.links.admin}
+            </Link>
+          )}
+        </div>
       </div>
       {error && <ErrorNote text={error} onRetry={reload} />}
       {loading && !data && (

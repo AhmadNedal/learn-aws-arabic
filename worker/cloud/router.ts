@@ -17,6 +17,7 @@ import { audit, CloudError, type CloudEnv, log } from './core.ts'
 import { loadRelationships, loadResources, toStoredResource } from './inventory.ts'
 import { PROFILE_DESCRIPTIONS, ROLE_NAME, TEMPLATE_VERSION } from './permissions.ts'
 import { cancelScan, getScanForUser, listScans, publicScan, scanAccounting, scanStages, scanSteps, startScan, type ExecutionContextLike } from './scan.ts'
+import { isOperator, platformMetrics, verifyScan } from './monitoring.ts'
 import { loadCostMeta, loadCosts } from './telemetry.ts'
 
 async function body<T>(request: Request, schema: z.ZodType<T>): Promise<T> {
@@ -49,6 +50,21 @@ async function latestSnapshot<T>(env: CloudEnv, connectionId: string, kind: stri
 
 const ID = /^[0-9a-f-]{36}$/
 
+/** Malformed percent-encoding is a bad request, not a server error. */
+function decodePart(s: string) {
+  try {
+    return decodeURIComponent(s)
+  } catch {
+    throw new CloudError('invalid_input')
+  }
+}
+
+const MAX_OFFSET = 1_000_000
+const offsetParam = (url: URL) => {
+  const v = Number(url.searchParams.get('offset'))
+  return Number.isFinite(v) && v > 0 ? Math.min(Math.floor(v), MAX_OFFSET) : 0
+}
+
 export async function handleCloud(path: string, request: Request, env: CloudEnv, user: User, exec: ExecutionContextLike | null): Promise<Response> {
   try {
     return await route(path, request, env, user, exec)
@@ -77,14 +93,21 @@ async function route(path: string, request: Request, env: CloudEnv, user: User, 
       templateVersion: TEMPLATE_VERSION,
       profiles: Object.keys(PROFILE_DESCRIPTIONS),
       supportedRegions: SUPPORTED_REGIONS,
+      operator: isOperator(env, user),
     })
+  }
+
+  // Aggregate platform health for the operator only; anyone else gets the same 404 as an unknown route.
+  if (parts[0] === 'admin' && parts[1] === 'metrics' && parts.length === 2 && m === 'GET') {
+    if (!isOperator(env, user)) throw new CloudError('not_found', 404)
+    return json({ metrics: await platformMetrics(db, intParam(url, 'days', 7, 90)) })
   }
 
   if (parts[0] === 'scans' && parts[1]) {
     if (!ID.test(parts[1])) throw new CloudError('not_found', 404)
     if (parts.length === 2 && m === 'GET') {
       const row = await getScanForUser(db, user.id, parts[1])
-      return json({ scan: publicScan(row), stages: await scanStages(db, row.id), requests: await scanAccounting(db, row.id), steps: await scanSteps(db, row.id) })
+      return json({ scan: publicScan(row), stages: await scanStages(db, row.id), requests: await scanAccounting(db, row.id), steps: await scanSteps(db, row.id), verification: await verifyScan(db, row) })
     }
     if (parts[2] === 'cancel' && m === 'POST') {
       await cancelScan(env, user.id, parts[1])
@@ -141,7 +164,11 @@ async function route(path: string, request: Request, env: CloudEnv, user: User, 
   if (sub === 'scans') {
     if (m === 'POST') {
       await limit(env, `cloud-scan:${user.id}`, 20, 3600)
+      // Ownership first, so nobody can spend another user's per-connection allowance.
+      const owned = await getConnection(db, user.id, id)
       await limit(env, `cloud-scan-conn:${id}`, 6, 3600)
+      // One AWS account may back several connections; its scans share one allowance.
+      if (owned.awsAccountId) await limit(env, `cloud-scan-acct:${owned.awsAccountId}`, 10, 3600)
       const scanId = await startScan(env, exec, user.id, id)
       return json({ scanId }, 202)
     }
@@ -177,7 +204,7 @@ async function route(path: string, request: Request, env: CloudEnv, user: User, 
     }
     case 'resources': {
       if (parts[3]) {
-        const uid = decodeURIComponent(parts[3])
+        const uid = decodePart(parts[3])
         const row = await db
           .prepare('SELECT uid, type, service, region, native_id, arn, name, tags, config, source_api, first_seen_at, last_seen_at FROM cloud_resources WHERE connection_id = ? AND uid = ?')
           .bind(id, uid)
@@ -227,7 +254,7 @@ async function route(path: string, request: Request, env: CloudEnv, user: User, 
         args.push(`%${q.replace(/[\\%_]/g, (x) => `\\${x}`)}%`, `%${q.replace(/[\\%_]/g, (x) => `\\${x}`)}%`)
       }
       const lim = intParam(url, 'limit', 100, 500)
-      const off = Math.max(0, Number(url.searchParams.get('offset')) || 0)
+      const off = offsetParam(url)
       const [rows, total, facets] = await Promise.all([
         db
           .prepare(

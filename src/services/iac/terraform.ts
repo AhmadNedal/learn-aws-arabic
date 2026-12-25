@@ -24,7 +24,7 @@ class Tf {
     this.m = m
   }
   block(head: string, body: string, comment?: string) {
-    this.out.push(`${comment ? `# ${comment}\n` : ''}${head} {\n${ind(body.trim())}\n}`)
+    this.out.push(`${comment ? `# ${comment.replace(/[\r\n\u0085\u2028\u2029]+/g, ' ')}\n` : ''}${head} {\n${ind(body.trim())}\n}`)
   }
   res(type: string, name: string, body: string, comment?: string) {
     this.block(`resource ${q(type)} ${q(name)}`, body, comment)

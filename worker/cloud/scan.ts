@@ -10,7 +10,7 @@ import { runAnalysis } from './analysis.ts'
 import { assumeCustomerRole, collectorContext, requestBudgetFor, type CustomerSession, type RequestBudget } from './aws.ts'
 import { countingDb, type DbCounters } from './instrument.ts'
 import { collectorById, collectorsFor, DEFAULT_REGIONS, HOME_REGION } from './collectors/registry.ts'
-import { audit, awsErrorName, classifyAwsError, CloudError, type CloudEnv, log, newId, type WorkflowBinding } from './core.ts'
+import { audit, awsErrorName, classifyAwsError, CloudError, type CloudEnv, failedOperation, log, newId, type WorkflowBinding } from './core.ts'
 import { getConnection, getConnectionById } from './connections.ts'
 import { persistStage, reconcileRemovals, loadResources } from './inventory.ts'
 import { collectCosts, collectMetrics, METRIC_TYPES } from './telemetry.ts'
@@ -90,6 +90,12 @@ export interface ExecutionContextLike {
   waitUntil(p: Promise<unknown>): void
 }
 
+/** Platform-wide ceiling on queued and running scans (CLOUD_MAX_ACTIVE_SCANS, default 25). */
+export function maxActiveScans(env: CloudEnv) {
+  const n = Number(env.CLOUD_MAX_ACTIVE_SCANS)
+  return Number.isInteger(n) && n > 0 ? n : 25
+}
+
 export async function startScan(env: CloudEnv, exec: ExecutionContextLike | null, userId: string, connectionId: string) {
   const db = env.DB
   const c = await getConnection(db, userId, connectionId)
@@ -102,6 +108,16 @@ export async function startScan(env: CloudEnv, exec: ExecutionContextLike | null
     .run()
   const active = await db.prepare("SELECT id FROM cloud_scans WHERE connection_id = ? AND status IN ('queued', 'running')").bind(connectionId).first<{ id: string }>()
   if (active) throw new CloudError('scan_in_progress', 409)
+  // One active scan per AWS account across all connections, and a platform-wide ceiling on concurrent scans, so fan-out
+  // cannot be multiplied by registering the same account many times.
+  const recent = now - STALE_SCAN_MS
+  const sameAccount = await db
+    .prepare("SELECT s.id FROM cloud_scans s JOIN cloud_connections c ON c.id = s.connection_id WHERE c.aws_account_id = ? AND s.status IN ('queued', 'running') AND s.created_at >= ? LIMIT 1")
+    .bind(c.awsAccountId, recent)
+    .first<{ id: string }>()
+  if (sameAccount) throw new CloudError('scan_in_progress', 409)
+  const running = await db.prepare("SELECT COUNT(*) AS n FROM cloud_scans WHERE status IN ('queued', 'running') AND created_at >= ?").bind(recent).first<{ n: number }>()
+  if ((running?.n ?? 0) >= maxActiveScans(env)) throw new CloudError('platform_busy', 503)
   const id = newId()
   const regions = c.regions.length ? c.regions : DEFAULT_REGIONS
   try {
@@ -166,10 +182,10 @@ export async function cancelScan(env: CloudEnv, userId: string, scanId: string) 
 
 export async function scanStages(db: D1Database, scanId: string) {
   const rows = await db
-    .prepare('SELECT region, collector, status, item_count, error_code, started_at, finished_at FROM cloud_scan_stages WHERE scan_id = ? ORDER BY started_at')
+    .prepare('SELECT region, collector, status, item_count, error_code, error_operation, started_at, finished_at FROM cloud_scan_stages WHERE scan_id = ? ORDER BY started_at')
     .bind(scanId)
-    .all<{ region: string; collector: string; status: CollectionStatus; item_count: number; error_code: string | null; started_at: number; finished_at: number }>()
-  return rows.results.map((r) => ({ region: r.region, collector: r.collector, status: r.status, itemCount: r.item_count, errorCode: r.error_code, startedAt: r.started_at, finishedAt: r.finished_at }))
+    .all<{ region: string; collector: string; status: CollectionStatus; item_count: number; error_code: string | null; error_operation: string | null; started_at: number; finished_at: number }>()
+  return rows.results.map((r) => ({ region: r.region, collector: r.collector, status: r.status, itemCount: r.item_count, errorCode: r.error_code, errorOperation: r.error_operation, startedAt: r.started_at, finishedAt: r.finished_at }))
 }
 
 export async function listScans(db: D1Database, userId: string, connectionId: string, limit = 20) {
@@ -409,7 +425,7 @@ export async function scanAccounting(db: D1Database, scanId: string) {
 }
 
 /** Session errors caused by the customer's role or account, which need the customer to act before the next scan. */
-const CUSTOMER_CONNECTION_ERRORS = new Set<string>(['assume_role_denied', 'account_mismatch'])
+const CUSTOMER_CONNECTION_ERRORS = new Set<string>(['assume_role_denied', 'account_mismatch', 'external_id_not_enforced'])
 
 export async function runScan(env: CloudEnv, scanId: string, step: StepRunner) {
   const db = env.DB
@@ -666,11 +682,11 @@ export async function fanOutStages(env: CloudEnv, scanId: string, plan: Plan, st
 }
 
 /** Writes a stage row and recomputes progress from the stage table (never incremented, so retries cannot double count). */
-async function recordStage(db: D1Database, scanId: string, region: string, collector: string, status: CollectionStatus, count: number, errorCode: string | null, started: number) {
+async function recordStage(db: D1Database, scanId: string, region: string, collector: string, status: CollectionStatus, count: number, errorCode: string | null, started: number, errorOperation: string | null = null) {
   await db.batch([
     db
-      .prepare('INSERT OR REPLACE INTO cloud_scan_stages (scan_id, region, collector, status, item_count, error_code, started_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-      .bind(scanId, region, collector, status, count, errorCode, started, Date.now()),
+      .prepare('INSERT OR REPLACE INTO cloud_scan_stages (scan_id, region, collector, status, item_count, error_code, error_operation, started_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .bind(scanId, region, collector, status, count, errorCode, errorOperation, started, Date.now()),
     db
       .prepare(
         "UPDATE cloud_scans SET collectors_done = (SELECT COUNT(*) FROM cloud_scan_stages WHERE scan_id = ?1), collectors_failed = (SELECT COUNT(*) FROM cloud_scan_stages WHERE scan_id = ?1 AND status IN ('failed', 'insufficient_permission')) WHERE id = ?1",
@@ -699,6 +715,7 @@ async function collectStage({ env, budget }: StepMeasure, plan: Plan, scanId: st
   let status: CollectionStatus = 'succeeded'
   let count = 0
   let errorCode: string | null = null
+  let errorOperation: string | null = null
   // Poll for cancellation while AWS calls run: the request budget then refuses new requests and aborts in-flight ones.
   const poll = setInterval(
     () => {
@@ -746,6 +763,7 @@ async function collectStage({ env, budget }: StepMeasure, plan: Plan, scanId: st
       errorCode = out.warnings[0] ? safeCode(out.warnings[0].split(':').pop() ?? '') : 'truncated'
       if (out.warnings.some((w) => w.includes('RequestBudgetExceeded'))) errorCode = 'request_budget'
       if (out.warnings.some((w) => w.includes('SubrequestLimit'))) errorCode = 'subrequest_limit'
+      errorOperation = out.failedOperation ?? null
     }
   } catch (err) {
     const name = awsErrorName(err)
@@ -757,11 +775,12 @@ async function collectStage({ env, budget }: StepMeasure, plan: Plan, scanId: st
       const kind = classifyAwsError(err)
       status = kind === 'access_denied' ? 'insufficient_permission' : kind === 'region_disabled' ? 'skipped' : 'failed'
       errorCode = err instanceof CloudError ? err.code : name === 'RequestBudgetExceeded' ? 'request_budget' : isSubrequestLimit(err) ? 'subrequest_limit' : safeCode(name)
+      errorOperation = failedOperation(err)
     }
-    log.warn('collector_failed', { scanId, region, collector: collectorId, error: errorCode, detail: errorDetail(err) })
+    log.warn('collector_failed', { scanId, region, collector: collectorId, error: errorCode, operation: errorOperation, detail: errorDetail(err) })
   } finally {
     clearInterval(poll)
   }
-  await recordStage(db, scanId, region, collectorId, status, count, errorCode, started)
+  await recordStage(db, scanId, region, collectorId, status, count, errorCode, started, errorOperation)
   return { status, count, cancelled: errorCode === 'cancelled' }
 }

@@ -274,3 +274,21 @@ contains no key ID, secret, ExternalId or session value.
 At most one active scan per connection is now enforced by the database: a partial unique index on `cloud_scans (connection_id)` for
 queued or running scans (migration 6). Two start requests that both pass the application check cannot create two scans; the second
 gets `409 scan_in_progress` (tested with simultaneous starts).
+
+## 9. Independent review fixes (2026-12-25)
+
+A separate reviewer audited commit e57c4aa without having written the code. It found no critical or high issues; tenant isolation held on every `/api/cloud` route. The following findings were fixed:
+
+- **ExternalId enforcement probe (confused deputy).** After a successful AssumeRole, validation and every new scan session call AssumeRole again with a random ExternalId (`sahaba-probe-<uuid>`). If AWS accepts it, the role's trust policy does not enforce the ExternalId and any other Sahaba user could connect the same role, so the request fails with `external_id_not_enforced` and the connection is marked `error`. Only `AccessDenied` passes the probe; any other probe error fails the validation as `aws_error`. Emulator runs (with the endpoint override) may skip the probe with `CLOUD_EMULATOR_SKIP_EXTERNAL_ID_PROBE=true`, because moto does not evaluate trust policies.
+- **Scan caps.** One active scan per AWS account across all connections, a platform-wide ceiling on queued and running scans (`CLOUD_MAX_ACTIVE_SCANS`, default 25, error `platform_busy`), and a per-AWS-account rate limit (10 scans an hour) in addition to the per-user and per-connection limits. The per-connection limit is now applied after the ownership check.
+- **Line separators.** U+2028 and U+2029 are stripped from AWS-sourced strings, and the YAML and Terraform comment writers replace any line terminator, so a Name tag cannot inject lines into an exported template.
+- **Deny list.** The customer role now also denies `ssm:GetParameterHistory`, `secretsmanager:BatchGetSecretValue`, `dynamodb:PartiQLSelect`, `logs:GetLogEvents`, `logs:FilterLogEvents`, `logs:StartQuery`, `logs:GetQueryResults`, `ec2:GetPasswordData`, `ec2:GetConsoleOutput`, `ec2:GetConsoleScreenshot`, `autoscaling:DescribeLaunchConfigurations`, `ecs:DescribeTasks`, `states:GetExecutionHistory`, `states:DescribeExecution`, `kinesis:GetRecords`, `glue:GetConnection`, `glue:GetConnections` and `codebuild:BatchGetProjects`, in case a broader policy is attached later. The template version is unchanged, so existing stacks get the additions only when redeployed.
+- **Malformed input.** `offset` is clamped to an integer, and malformed percent-encoding in a resource path returns 400 instead of 500.
+
+Accepted for now, to revisit before public beta:
+
+- The ExternalId and role ARN appear in Workflow step results and stage params, which Cloudflare keeps for the instance retention period. They are not credentials. Passing only the scan id and re-reading from D1 inside each step would remove them.
+- Read endpoints other than `report` have no rate limit; `cloud_audit_log` and `rate_limits` have no retention job.
+- The secret-bearing APIs enabled by default (section 8.3) still return values to the platform identity before in-memory scrubbing.
+- Email verification before Cloud Intelligence is enabled.
+

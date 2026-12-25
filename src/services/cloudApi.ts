@@ -53,6 +53,8 @@ export interface StageView {
   status: CollectionStatus
   itemCount: number
   errorCode: string | null
+  /** The AWS API call that failed, for example CloudTrail.DescribeTrails. */
+  errorOperation?: string | null
   startedAt: number
   finishedAt: number
 }
@@ -148,9 +150,39 @@ const qs = (params: Record<string, string | string[] | undefined>) => {
   return s ? `?${s}` : ''
 }
 
+export type CheckState = 'pass' | 'warn' | 'fail'
+export interface VerificationCheck {
+  id: 'stages_complete' | 'platform_limits' | 'read_only' | 'throttling' | 'duration' | 'evidence'
+  state: CheckState
+  values: Record<string, number>
+  items: string[]
+}
+export interface ScanVerification {
+  state: CheckState
+  checks: VerificationCheck[]
+}
+
+export interface PlatformMetrics {
+  days: number
+  generatedAt: number
+  scans: {
+    total: number
+    byStatus: Record<string, number>
+    successRate: number | null
+    durationMs: { p50: number; p95: number; max: number; samples: number }
+    average: { resources: number; findings: number; stages: number }
+    failures: { code: string; n: number }[]
+    daily: { day: string; succeeded: number; partial: number; failed: number; total: number }[]
+  }
+  stages: { byStatus: Record<string, number>; problems: { collector: string; status: string; code: string; operation: string; n: number }[] }
+  requests: { http: number; sts: number; retries: number; throttled: number; serverErrors: number; clientErrors: number; networkErrors: number; steps: number; maxStepMs: number; maxStepHttp: number; costExplorerCalls: number }
+  d1: { queries: number; rowsRead: number; rowsWritten: number }
+  connections: { byStatus: Record<string, number>; users: number }
+}
+
 export const cloudApi = {
   status: () =>
-    call<{ platformConfigured: boolean; scansAvailable: boolean; aiConfigured: boolean; roleName: string; templateVersion: number; profiles: PermissionProfile[]; supportedRegions: string[] }>('/api/cloud/status'),
+    call<{ platformConfigured: boolean; scansAvailable: boolean; aiConfigured: boolean; roleName: string; templateVersion: number; profiles: PermissionProfile[]; supportedRegions: string[]; operator?: boolean }>('/api/cloud/status'),
   list: () => call<{ connections: CloudConnectionView[] }>('/api/cloud/connections'),
   create: (label: string, profiles: PermissionProfile[]) => call<{ connection: CloudConnectionView }>('/api/cloud/connections', { method: 'POST', body: JSON.stringify({ label, profiles }) }),
   get: (id: string) => call<{ connection: CloudConnectionView }>(base(id)),
@@ -162,7 +194,8 @@ export const cloudApi = {
   validate: (id: string, roleArn: string) => call<{ connection: CloudConnectionView }>(`${base(id)}/validate`, { method: 'POST', body: JSON.stringify({ roleArn }) }),
   startScan: (id: string) => call<{ scanId: string }>(`${base(id)}/scans`, { method: 'POST', body: '{}' }),
   scans: (id: string) => call<{ scans: ScanView[] }>(`${base(id)}/scans`),
-  scan: (scanId: string) => call<{ scan: ScanView; stages: StageView[] }>(`/api/cloud/scans/${encodeURIComponent(scanId)}`),
+  scan: (scanId: string) => call<{ scan: ScanView; stages: StageView[]; verification?: ScanVerification | null }>(`/api/cloud/scans/${encodeURIComponent(scanId)}`),
+  adminMetrics: (days: number) => call<{ metrics: PlatformMetrics }>(`/api/cloud/admin/metrics?days=${days}`),
   cancelScan: (scanId: string) => call<{ ok: boolean }>(`/api/cloud/scans/${encodeURIComponent(scanId)}/cancel`, { method: 'POST', body: '{}' }),
   overview: (id: string) =>
     call<{

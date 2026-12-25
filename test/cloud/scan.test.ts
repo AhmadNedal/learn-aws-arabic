@@ -10,6 +10,7 @@ import {
   DescribeVpcsCommand,
   GetEbsEncryptionByDefaultCommand,
 } from '@aws-sdk/client-ec2'
+import { DescribeTrailsCommand, GetEventSelectorsCommand, GetTrailStatusCommand } from '@aws-sdk/client-cloudtrail'
 import { GetAccountAuthorizationDetailsCommand, GetAccountSummaryCommand } from '@aws-sdk/client-iam'
 import { ListFunctionsCommand } from '@aws-sdk/client-lambda'
 import { GetBucketLocationCommand, GetBucketVersioningCommand, GetPublicAccessBlockCommand, ListBucketsCommand } from '@aws-sdk/client-s3'
@@ -114,6 +115,7 @@ describe('end-to-end scan (mocked AWS)', () => {
     const lambda = s.stages.find((x: { collector: string }) => x.collector === 'lambda')
     expect(lambda.status).toBe('insufficient_permission')
     expect(lambda.errorCode).toBe('AccessDeniedException')
+    expect(lambda.errorOperation).toBe('Lambda.ListFunctions')
     expect(JSON.stringify(s)).not.toContain(FAKE_SECRET)
     expect(s.stages.filter((x: { status: string }) => x.status === 'succeeded').length).toBeGreaterThan(10)
 
@@ -223,6 +225,29 @@ describe('end-to-end scan (mocked AWS)', () => {
     expect(c.data.connection.status).toBe('error')
   })
 
+  it('names the refused call when CloudTrail is denied, and keeps a trail whose detail call is refused', async () => {
+    const env = await testEnv()
+    const id = await activeConnection(env)
+    const denied = () => Object.assign(new Error('denied'), { name: 'AccessDeniedException', $metadata: { httpStatusCode: 400 } })
+    mocks.CloudTrailClient.on(DescribeTrailsCommand).rejects(denied())
+    const s1 = await scan(env, id)
+    const ct1 = s1.stages.find((x: { collector: string }) => x.collector === 'cloudtrail')
+    expect(ct1).toMatchObject({ status: 'insufficient_permission', errorCode: 'AccessDeniedException', errorOperation: 'CloudTrail.DescribeTrails' })
+
+    const arn = `arn:aws:cloudtrail:us-east-1:${ACCOUNT}:trail/org-trail`
+    mocks.CloudTrailClient.on(DescribeTrailsCommand).resolves({ trailList: [{ Name: 'org-trail', TrailARN: arn, HomeRegion: 'us-east-1', IsMultiRegionTrail: true, IsOrganizationTrail: true }] })
+    mocks.CloudTrailClient.on(GetTrailStatusCommand).resolves({ IsLogging: true })
+    mocks.CloudTrailClient.on(GetEventSelectorsCommand).rejects(denied())
+    const s2 = await scan(env, id)
+    const ct2 = s2.stages.find((x: { collector: string }) => x.collector === 'cloudtrail')
+    expect(ct2).toMatchObject({ status: 'partial', itemCount: 1, errorOperation: 'CloudTrail.GetEventSelectors' })
+    const res = await call(env, USER_A, 'GET', `/api/cloud/connections/${id}/resources?type=cloudtrail.trail`)
+    expect(res.data.total).toBe(1)
+    // Missing data is not a finding: the trail check reports no data instead of "CloudTrail disabled".
+    const f = await call(env, USER_A, 'GET', `/api/cloud/connections/${id}/findings`)
+    expect(f.data.findings.map((x: { rule_id: string }) => x.rule_id)).not.toContain('sec.cloudtrail.enabled')
+  })
+
   it('fails only the scan when the platform identity is missing, leaving the connection active', async () => {
     const env = await testEnv()
     const id = await activeConnection(env)
@@ -235,6 +260,85 @@ describe('end-to-end scan (mocked AWS)', () => {
     const c = await call(env, USER_A, 'GET', `/api/cloud/connections/${id}`)
     expect(c.data.connection.status).toBe('active')
     expect(c.data.connection.lastError).toBeNull()
+  })
+
+  it('verifies a finished scan: incomplete stages, read-only calls and evidence', async () => {
+    const env = await testEnv()
+    const id = await activeConnection(env)
+    const s = await scan(env, id)
+    const v = s.verification
+    const check = (k: string) => v.checks.find((x: { id: string }) => x.id === k)
+    expect(v.state).toBe('fail')
+    expect(check('stages_complete').state).toBe('fail')
+    expect(check('stages_complete').items.some((x: string) => x.startsWith('lambda@'))).toBe(true)
+    // The SDK mock bypasses the HTTP middleware, so no per-operation counts exist yet: the check cannot prove anything.
+    expect(check('read_only').state).toBe('warn')
+    expect(check('platform_limits').state).toBe('pass')
+    expect(check('evidence').state).toBe('pass')
+    const setOps = (ops: Record<string, number>) => env.DB.prepare("UPDATE cloud_step_metrics SET operation_counts = ? WHERE scan_id = ? AND step = 'plan'").bind(JSON.stringify(ops), s.scan.id).run()
+    const readOnly = async () => (await call(env, USER_A, 'GET', `/api/cloud/scans/${s.scan.id}`)).data.verification.checks.find((x: { id: string }) => x.id === 'read_only')
+    await setOps({ 'STS.AssumeRole': 2, 'EC2.DescribeInstances': 3, 'S3.ListBuckets': 1, 'IAM.GetAccountAuthorizationDetails': 1 })
+    expect(await readOnly()).toMatchObject({ state: 'pass', values: { requests: 7, operations: 4, nonRead: 0 } })
+    // A recorded call that is not a read fails the read-only check and is named.
+    await setOps({ 'EC2.DescribeInstances': 3, 'EC2.TerminateInstances': 1 })
+    expect(await readOnly()).toMatchObject({ state: 'fail', items: ['EC2.TerminateInstances'] })
+    // Another user cannot see the scan or its verification.
+    expect((await call(env, USER_B, 'GET', `/api/cloud/scans/${s.scan.id}`)).status).toBe(404)
+  })
+
+  it('shows aggregate platform metrics to the configured operator only, without identifiers', async () => {
+    const env = await testEnv({ SAHABA_ADMIN_EMAILS: ' Ops@Example.com , user-a@example.com ' })
+    const id = await activeConnection(env)
+    await scan(env, id)
+    expect((await call(env, USER_B, 'GET', '/api/cloud/admin/metrics')).status).toBe(404)
+    expect((await call(env, USER_B, 'GET', '/api/cloud/status')).data.operator).toBe(false)
+    expect((await call(env, USER_A, 'GET', '/api/cloud/status')).data.operator).toBe(true)
+    const r = await call(env, USER_A, 'GET', '/api/cloud/admin/metrics?days=30')
+    expect(r.status).toBe(200)
+    const m = r.data.metrics
+    expect(m.days).toBe(30)
+    expect(m.scans.total).toBe(1)
+    expect(m.scans.byStatus.partial).toBe(1)
+    expect(m.requests.steps).toBeGreaterThan(0)
+    expect(m.stages.problems.find((p: { collector: string }) => p.collector === 'lambda')).toMatchObject({ code: 'AccessDeniedException', operation: 'Lambda.ListFunctions' })
+    const text = JSON.stringify(m)
+    expect(text).not.toContain(id)
+    expect(text).not.toContain(ACCOUNT)
+    expect(text).not.toContain('user-a')
+    // Without the setting nobody is an operator.
+    const plain = await testEnv()
+    expect((await call(plain, USER_A, 'GET', '/api/cloud/admin/metrics')).status).toBe(404)
+  })
+
+  it('caps scans per AWS account and platform-wide, and checks ownership before spending a connection allowance', async () => {
+    const env = await testEnv({ CLOUD_INLINE_SCANS: 'true' })
+    const a = await activeConnection(env)
+    // Another user connects the same AWS account (possible only if its trust policy allows it).
+    const b = (await call(env, USER_B, 'POST', '/api/cloud/connections', { label: 'Same account', profiles: ['basic'] })).data.connection.id
+    expect((await call(env, USER_B, 'POST', `/api/cloud/connections/${b}/validate`, { roleArn: ROLE })).status).toBe(200)
+    await env.DB.prepare("INSERT INTO cloud_scans (id, connection_id, status, phase, regions, requested_by, created_at) VALUES ('00000000-0000-4000-8000-0000000000aa', ?, 'running', 'collecting', '[]', 'user-a', ?)").bind(a, Date.now()).run()
+    const r = await call(env, USER_B, 'POST', `/api/cloud/connections/${b}/scans`)
+    expect(r).toMatchObject({ status: 409, data: { error: 'scan_in_progress' } })
+    // Platform-wide ceiling.
+    const busy = await testEnv({ CLOUD_INLINE_SCANS: 'true', CLOUD_MAX_ACTIVE_SCANS: '1' })
+    const x = await activeConnection(busy)
+    await busy.DB.prepare("INSERT INTO cloud_connections (id, user_id, label, status, external_id, profiles, regions, template_version, created_at, updated_at) SELECT '00000000-0000-4000-8000-0000000000bb', 'user-b', 'Other', 'active', 'sahaba-other', profiles, regions, template_version, created_at, updated_at FROM cloud_connections WHERE id = ?").bind(x).run()
+    await busy.DB.prepare("INSERT INTO cloud_scans (id, connection_id, status, phase, regions, requested_by, created_at) VALUES ('00000000-0000-4000-8000-0000000000cc', '00000000-0000-4000-8000-0000000000bb', 'running', 'collecting', '[]', 'user-b', ?)").bind(Date.now()).run()
+    expect(await call(busy, USER_A, 'POST', `/api/cloud/connections/${x}/scans`)).toMatchObject({ status: 503, data: { error: 'platform_busy' } })
+    // A stranger probing a connection id gets 404 and does not use up the owner's allowance.
+    const own = await testEnv({ CLOUD_INLINE_SCANS: 'true' })
+    const y = await activeConnection(own)
+    for (let i = 0; i < 7; i++) expect((await call(own, USER_B, 'POST', `/api/cloud/connections/${y}/scans`)).status).toBe(404)
+    expect((await call(own, USER_A, 'POST', `/api/cloud/connections/${y}/scans`)).status).toBe(202)
+  })
+
+  it('answers malformed paging and path input with 4xx, not 500', async () => {
+    const env = await testEnv()
+    const id = await activeConnection(env)
+    await scan(env, id)
+    expect((await call(env, USER_A, 'GET', `/api/cloud/connections/${id}/findings?offset=Infinity`)).status).toBe(200)
+    expect((await call(env, USER_A, 'GET', `/api/cloud/connections/${id}/findings?offset=1.5`)).status).toBe(200)
+    expect((await call(env, USER_A, 'GET', `/api/cloud/connections/${id}/resources/%E0%A4%A`)).status).toBe(400)
   })
 
   it('prevents concurrent scans, supports cancel, and isolates scans between users', async () => {

@@ -108,6 +108,22 @@ describe('connection lifecycle', () => {
     expect(logs.join('\n')).not.toContain(FAKE_SECRET)
   })
 
+  it('refuses a role whose trust policy does not enforce the ExternalId (confused deputy)', async () => {
+    const env = await testEnv()
+    const c = await created(env)
+    // The role trusts the broker without the sts:ExternalId condition, so any ExternalId (including another user's) works.
+    mockSts({ accountId: ACCOUNT, externalIdEnforced: false })
+    const r = await call(env, USER_A, 'POST', `/api/cloud/connections/${c.id}/validate`, { roleArn: ROLE })
+    expect(r.status).toBe(400)
+    expect(r.data).toEqual({ error: 'external_id_not_enforced' })
+    const after = await call(env, USER_A, 'GET', `/api/cloud/connections/${c.id}`)
+    expect(after.data.connection.status).not.toBe('active')
+    // Another user submitting the same role ARN is refused the same way.
+    const other = (await call(env, USER_B, 'POST', '/api/cloud/connections', { label: 'Theirs', profiles: ['basic'] })).data.connection
+    const v = await call(env, USER_B, 'POST', `/api/cloud/connections/${other.id}/validate`, { roleArn: ROLE })
+    expect(v.data).toEqual({ error: 'external_id_not_enforced' })
+  })
+
   it('rejects an identity from a different account than the ARN', async () => {
     const env = await testEnv()
     const c = await created(env)

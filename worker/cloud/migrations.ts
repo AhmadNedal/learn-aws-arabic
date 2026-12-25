@@ -277,6 +277,12 @@ export const MIGRATIONS: Migration[] = [
       `CREATE UNIQUE INDEX IF NOT EXISTS cloud_scans_one_active ON cloud_scans (connection_id) WHERE status IN ('queued', 'running')`,
     ],
   },
+  {
+    version: 7,
+    name: 'stage_error_operation',
+    // The API call that failed in a stage (for example CloudTrail.DescribeTrails), so a missing permission names itself.
+    statements: ['ALTER TABLE cloud_scan_stages ADD COLUMN error_operation TEXT'],
+  },
 ]
 
 /** Applies pending migrations in order and records them in schema_migrations. */

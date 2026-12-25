@@ -14,7 +14,7 @@
 
 ## Results of the last run (2026-12-24, after the pre-pilot hardening)
 
-- Vitest: 11 files, 122 tests, all passed (including the Workflow fan-out tests in `pilot`).
+- Vitest: 13 files, 133 tests, all passed (including the Workflow fan-out tests in `pilot`).
 - Playwright (Chromium, local stack): 2 tests, both passed; no uncaught errors in the wrangler log.
 - `tsc -b`: clean.
 - Lint: exit 0, 43 warnings (all in pre-existing files; no new warnings).
@@ -53,7 +53,8 @@ npx wrangler dev --local --port 8787 \
   --var SAHABA_AWS_SECRET_ACCESS_KEY:fake-platform-secret-for-local-test \
   --var SAHABA_BROKER_ROLE_ARN:arn:aws:iam::123456789012:role/SahabaScanBroker \
   --var CLOUD_AWS_ENDPOINT:http://127.0.0.1:5005 \
-  --var CLOUD_ALLOW_ENDPOINT_OVERRIDE:true
+  --var CLOUD_ALLOW_ENDPOINT_OVERRIDE:true \
+  --var CLOUD_EMULATOR_SKIP_EXTERNAL_ID_PROBE:true
 npm run test:e2e
 ```
 
@@ -61,7 +62,7 @@ npm run test:e2e
 
 ## Known emulator limits
 
-- moto does not enforce role trust policies or `sts:ExternalId`, so ExternalId rejection is covered by mocked tests only.
+- moto does not enforce role trust policies or `sts:ExternalId`, so ExternalId rejection and the ExternalId enforcement probe are covered by mocked tests only; local runs set `CLOUD_EMULATOR_SKIP_EXTERNAL_ID_PROBE=true`.
 - moto returns an unparsable response for AWS Backup list APIs; the stage is recorded as `failed`, which also exercises partial-scan handling.
 - moto creates about 1,365 snapshots owned by the default account; they appear as findings in local runs.
 - Cost Explorer and CloudWatch metric data are not available in moto.

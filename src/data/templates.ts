@@ -1,4 +1,5 @@
 import type { ArchitectureTemplate } from '@/types'
+import { cloudExampleTemplates } from './cloudExamples'
 
 /**
  * إحداثيات القوالب مصممة لاتجاه RTL: يبدأ تدفق البيانات من اليمين (المستخدم) وينتهي يساراً (البيانات).
@@ -217,4 +218,5 @@ export const templates: ArchitectureTemplate[] = [
   },
 ]
 
-export const templateById: Record<string, ArchitectureTemplate> = Object.fromEntries(templates.map((t) => [t.id, t]))
+// Cloud Intelligence before/after examples open in the builder by id but are not listed on the templates page.
+export const templateById: Record<string, ArchitectureTemplate> = Object.fromEntries([...templates, ...cloudExampleTemplates].map((t) => [t.id, t]))

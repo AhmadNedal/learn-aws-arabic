@@ -74,6 +74,11 @@ export function classifyAttempt(err: unknown): AttemptOutcome {
 
 const opName = (client: string | undefined, command: string | undefined) => `${(client ?? 'Unknown').replace(/Client$/, '')}.${(command ?? 'Unknown').replace(/Command$/, '')}`
 
+/** Records which API call failed on the error, so a failed stage can say which permission or call it was. */
+function tagOperation(err: unknown, operation: string) {
+  if (err && typeof err === 'object' && !Object.isFrozen(err) && !('sahabaOperation' in err)) Object.defineProperty(err, 'sahabaOperation', { value: operation, enumerable: false })
+}
+
 export function makeClient<C>(Ctor: ClientCtor<C>, o: ClientOptions, budget?: RequestBudget): C {
   const client = new Ctor({
     region: o.region,
@@ -95,9 +100,11 @@ export function makeClient<C>(Ctor: ClientCtor<C>, o: ClientOptions, budget?: Re
     }
     // Attach the cancellation signal unless the caller passed its own options.
     const args = budget && a.length === 1 ? [a[0], { abortSignal: budget.controller.signal }] : a
+    const operation = opName(Ctor.name, (a[0] as { constructor?: { name?: string } } | undefined)?.constructor?.name)
     return Promise.resolve(send(...args)).then(
       (out) => scrubResponse(out),
       (err) => {
+        tagOperation(err, operation)
         // In-flight requests aborted by cancellation; requests refused before sending are counted in use().
         if (budget && (err as { name?: string })?.name === 'AbortError') budget.stats.cancelled++
         throw err
@@ -284,7 +291,26 @@ export async function assumeCustomerRole(env: CloudEnv, roleArn: string, externa
   const who = makeClient(STSClient, { region: STS_REGION, credentials: creds, endpoint }, budget)
   const id = await who.send(new GetCallerIdentityCommand({}))
   if (id.Account !== expectedAccount) throw new CloudError('account_mismatch', 400)
+  // Emulators such as moto do not evaluate trust policies, so local runs against one may skip the probe explicitly.
+  if (!(endpoint && env.CLOUD_EMULATOR_SKIP_EXTERNAL_ID_PROBE === 'true')) await requireExternalIdEnforced(sts, roleArn, sessionName)
   return { credentials: creds, accountId: expectedAccount }
+}
+
+/**
+ * Confused-deputy check: the role must refuse an ExternalId that is not this connection's. If a random ExternalId is
+ * accepted, the trust policy does not enforce it and any other Sahaba user could connect the same role.
+ */
+async function requireExternalIdEnforced(sts: STSClient, roleArn: string, sessionName: string) {
+  try {
+    await sts.send(new AssumeRoleCommand({ RoleArn: roleArn, RoleSessionName: `${sessionName}-probe`.replace(/[^\w+=,.@-]/g, '-').slice(0, 64), ExternalId: `sahaba-probe-${crypto.randomUUID()}`, DurationSeconds: 900 }))
+  } catch (err) {
+    const name = awsErrorName(err)
+    if (name === 'AccessDenied' || name === 'AccessDeniedException') return
+    log.warn('external_id_probe_failed', { error: name })
+    throw new CloudError('aws_error', 502)
+  }
+  log.warn('external_id_not_enforced', {})
+  throw new CloudError('external_id_not_enforced', 400)
 }
 
 export function collectorContext(env: CloudEnv, session: CustomerSession, region: string, budget: RequestBudget = requestBudgetFor(env)): CollectorContext {

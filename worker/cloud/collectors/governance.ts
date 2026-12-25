@@ -19,7 +19,7 @@ import {
 } from '@aws-sdk/client-iam'
 import { DescribeKeyCommand, GetKeyRotationStatusCommand, KMSClient, ListKeysCommand } from '@aws-sdk/client-kms'
 import { resourceUid } from '../../../src/cloud/model.ts'
-import { awsErrorName } from '../core.ts'
+import { awsErrorName, failedOperation } from '../core.ts'
 import { type Collector, capped, collectPages, emptyOutput, forEachLimited, iso, makeResource, parsePolicy, policyJson, rel, summarizePolicy, tagsFromList, uidFromArn } from './common.ts'
 
 type AuthDetails = GetAccountAuthorizationDetailsCommandOutput
@@ -256,7 +256,17 @@ export const cloudTrailCollector: Collector = {
       3,
       async (t) => {
         const home = ctx.client(CloudTrailClient, t.HomeRegion || ctx.region)
-        const [status, selectors] = await Promise.all([home.send(new GetTrailStatusCommand({ Name: t.TrailARN })), home.send(new GetEventSelectorsCommand({ TrailName: t.TrailARN }))])
+        // A trail is kept even if one of its detail calls is refused (an organization trail seen from a member account, for
+        // example); the missing fields stay null and the stage is recorded as partial with the call that failed.
+        const [st, sel] = await Promise.allSettled([home.send(new GetTrailStatusCommand({ Name: t.TrailARN })), home.send(new GetEventSelectorsCommand({ TrailName: t.TrailARN }))])
+        for (const [r, label] of [[st, 'cloudtrail:GetTrailStatus'], [sel, 'cloudtrail:GetEventSelectors']] as const) {
+          if (r.status === 'fulfilled') continue
+          out.partial = true
+          if (out.warnings.length < 20) out.warnings.push(`${label}:${awsErrorName(r.reason)}`)
+          if (!out.failedOperation) out.failedOperation = failedOperation(r.reason)
+        }
+        const status = st.status === 'fulfilled' ? st.value : null
+        const selectors = sel.status === 'fulfilled' ? sel.value : null
         const me = resourceUid(ctx.accountId, 'global', 'cloudtrail.trail', t.TrailARN!)
         out.resources.push(
           makeResource(ctx, {
@@ -268,7 +278,7 @@ export const cloudTrailCollector: Collector = {
             sourceApi: 'cloudtrail:DescribeTrails',
             config: {
               homeRegion: t.HomeRegion ?? null,
-              isLogging: Boolean(status.IsLogging),
+              isLogging: status ? Boolean(status.IsLogging) : null,
               multiRegion: Boolean(t.IsMultiRegionTrail),
               organizationTrail: Boolean(t.IsOrganizationTrail),
               logFileValidation: Boolean(t.LogFileValidationEnabled),
@@ -276,8 +286,8 @@ export const cloudTrailCollector: Collector = {
               s3Bucket: t.S3BucketName ?? null,
               cloudWatchLogs: Boolean(t.CloudWatchLogsLogGroupArn),
               includeGlobalEvents: Boolean(t.IncludeGlobalServiceEvents),
-              managementEvents: (selectors.EventSelectors ?? []).some((s) => s.IncludeManagementEvents !== false) || Boolean(selectors.AdvancedEventSelectors?.length),
-              latestDeliveryError: status.LatestDeliveryError ? 'present' : null,
+              managementEvents: selectors ? (selectors.EventSelectors ?? []).some((s) => s.IncludeManagementEvents !== false) || Boolean(selectors.AdvancedEventSelectors?.length) : null,
+              latestDeliveryError: status?.LatestDeliveryError ? 'present' : null,
             },
           }),
         )

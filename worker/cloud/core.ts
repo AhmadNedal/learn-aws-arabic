@@ -16,9 +16,15 @@ export interface CloudEnv {
   SAHABA_AWS_SECRET_ACCESS_KEY?: string
   /** Broker role trusted by every customer role. */
   SAHABA_BROKER_ROLE_ARN?: string
+  /** Comma-separated e-mails of operators who may see aggregate platform metrics. Not a secret. */
+  SAHABA_ADMIN_EMAILS?: string
+  /** Platform-wide maximum of queued and running scans. */
+  CLOUD_MAX_ACTIVE_SCANS?: string
   /** Local development only: route every AWS call to an emulator such as moto. */
   CLOUD_AWS_ENDPOINT?: string
   CLOUD_ALLOW_ENDPOINT_OVERRIDE?: string
+  /** Emulator runs only (honored with the endpoint override): skip the ExternalId enforcement probe, which emulators cannot answer. */
+  CLOUD_EMULATOR_SKIP_EXTERNAL_ID_PROBE?: string
   /** Local development only: run scans with waitUntil when no Workflow binding exists. */
   CLOUD_INLINE_SCANS?: string
   /** Maximum AWS HTTP requests per collector step (default 900). Must stay below the plan's subrequest limit. */
@@ -44,9 +50,11 @@ export type CloudErrorCode =
   | 'platform_credentials_invalid'
   | 'assume_role_denied'
   | 'account_mismatch'
+  | 'external_id_not_enforced'
   | 'duplicate_account'
   | 'connection_not_active'
   | 'scan_in_progress'
+  | 'platform_busy'
   | 'scans_unavailable'
   | 'region_disabled'
   | 'throttled'
@@ -103,6 +111,12 @@ const THROTTLE = new Set(['Throttling', 'ThrottlingException', 'RequestLimitExce
 const DENIED = new Set(['AccessDenied', 'AccessDeniedException', 'UnauthorizedOperation', 'AuthorizationError', 'UnauthorizedException', 'AuthorizationErrorException', 'Forbidden'])
 // Only an explicit opt-in error means the region is disabled; credential errors must surface as failures, not skips.
 const OPT_IN = new Set(['OptInRequired'])
+
+/** The API call (for example CloudTrail.DescribeTrails) that raised this error, when known. */
+export function failedOperation(err: unknown): string | null {
+  const op = (err as { sahabaOperation?: unknown } | null)?.sahabaOperation
+  return typeof op === 'string' && /^[A-Za-z0-9]+\.[A-Za-z0-9]+$/.test(op) ? op : null
+}
 
 export function classifyAwsError(err: unknown): 'throttled' | 'access_denied' | 'region_disabled' | 'aws_error' {
   const name = awsErrorName(err)

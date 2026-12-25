@@ -13,7 +13,8 @@ export class Commented {
   comment: string
   value: unknown
   constructor(comment: string, value: unknown) {
-    this.comment = comment
+    // A comment ends at the line; any line terminator inside it would start a new YAML line.
+    this.comment = comment.replace(/[\r\n\u0085\u2028\u2029]+/g, ' ')
     this.value = value
   }
 }

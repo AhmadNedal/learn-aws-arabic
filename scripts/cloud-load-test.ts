@@ -332,6 +332,7 @@ async function runSize(n: number) {
     SAHABA_BROKER_ROLE_ARN: `arn:aws:iam::${ACCOUNT}:role/SahabaScanBroker`,
     CLOUD_AWS_ENDPOINT: `http://127.0.0.1:${PROXY_PORT}`,
     CLOUD_ALLOW_ENDPOINT_OVERRIDE: 'true',
+    CLOUD_EMULATOR_SKIP_EXTERNAL_ID_PROBE: 'true',
     CLOUD_MAX_RESOURCES: maxResources,
   }
   resetCredentialCache()

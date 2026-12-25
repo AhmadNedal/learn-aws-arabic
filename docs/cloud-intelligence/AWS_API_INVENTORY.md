@@ -119,7 +119,7 @@ Columns:
 
 ## Explicit denies in every template
 
-`s3:GetObject`, `s3:GetObjectVersion`, `dynamodb:GetItem`, `dynamodb:BatchGetItem`, `dynamodb:Query`, `dynamodb:Scan`, `secretsmanager:GetSecretValue`, `ssm:GetParameter`, `ssm:GetParameters`, `ssm:GetParametersByPath`, `kms:Decrypt`, `lambda:GetFunction`, `sqs:ReceiveMessage`, `rds-data:ExecuteStatement`, `athena:GetQueryResults`, `ec2:DescribeInstanceAttribute`, `ec2:GetLaunchTemplateData`, `ec2:DescribeLaunchTemplateVersions`, `lambda:GetFunctionConfiguration`, `lambda:ListVersionsByFunction`, `cloudformation:GetTemplate`, and `apigateway:GET` on API keys, exports and domain names.
+`s3:GetObject`, `s3:GetObjectVersion`, `dynamodb:GetItem`, `dynamodb:BatchGetItem`, `dynamodb:Query`, `dynamodb:Scan`, `secretsmanager:GetSecretValue`, `ssm:GetParameter`, `ssm:GetParameters`, `ssm:GetParametersByPath`, `kms:Decrypt`, `lambda:GetFunction`, `sqs:ReceiveMessage`, `rds-data:ExecuteStatement`, `athena:GetQueryResults`, `ec2:DescribeInstanceAttribute`, `ec2:GetLaunchTemplateData`, `ec2:DescribeLaunchTemplateVersions`, `lambda:GetFunctionConfiguration`, `lambda:ListVersionsByFunction`, `cloudformation:GetTemplate`, `ssm:GetParameterHistory`, `secretsmanager:BatchGetSecretValue`, `dynamodb:PartiQLSelect`, `logs:GetLogEvents`, `logs:FilterLogEvents`, `logs:StartQuery`, `logs:GetQueryResults`, `ec2:GetPasswordData`, `ec2:GetConsoleOutput`, `ec2:GetConsoleScreenshot`, `autoscaling:DescribeLaunchConfigurations`, `ecs:DescribeTasks`, `states:GetExecutionHistory`, `states:DescribeExecution`, `kinesis:GetRecords`, `glue:GetConnection`, `glue:GetConnections`, `codebuild:BatchGetProjects`, and `apigateway:GET` on API keys, exports and domain names.
 
 ## Secret-bearing APIs that are enabled by default
 

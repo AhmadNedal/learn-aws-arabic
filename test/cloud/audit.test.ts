@@ -243,7 +243,8 @@ describe('scan safety', () => {
 
   it('reports the request budget as a stage error', async () => {
     mockSts({ accountId: ACCOUNT })
-    const env = await testEnv({ CLOUD_REQUEST_BUDGET: '2' })
+    // Three requests cover the plan step's STS calls (customer role, identity, ExternalId probe) but not a full collector.
+    const env = await testEnv({ CLOUD_REQUEST_BUDGET: '3' })
     const id = await connected(env)
     mockAllClients()
     const s = await scan(env, id)

@@ -43,6 +43,25 @@ export const DATA_DENY_ACTIONS = [
   'lambda:GetFunctionConfiguration',
   'lambda:ListVersionsByFunction',
   'cloudformation:GetTemplate',
+  // Reads that return secret values, logs, user data or payloads if a broader policy is ever attached to this role.
+  'ssm:GetParameterHistory',
+  'secretsmanager:BatchGetSecretValue',
+  'dynamodb:PartiQLSelect',
+  'logs:GetLogEvents',
+  'logs:FilterLogEvents',
+  'logs:StartQuery',
+  'logs:GetQueryResults',
+  'ec2:GetPasswordData',
+  'ec2:GetConsoleOutput',
+  'ec2:GetConsoleScreenshot',
+  'autoscaling:DescribeLaunchConfigurations',
+  'ecs:DescribeTasks',
+  'states:GetExecutionHistory',
+  'states:DescribeExecution',
+  'kinesis:GetRecords',
+  'glue:GetConnection',
+  'glue:GetConnections',
+  'codebuild:BatchGetProjects',
 ]
 
 /** APIs that return application environment variables or definitions. Granted only with the `workload` profile, denied otherwise. */
@@ -93,7 +112,7 @@ export function buildTemplate({ brokerRoleArn, externalId, profiles }: TemplateI
   const actions = actionsFor(profiles)
   return {
     AWSTemplateFormatVersion: '2010-09-09',
-    Description: `Sahaba Cloud Intelligence read-only role (template v${TEMPLATE_VERSION}). Grants configuration read access only. Delete this stack to revoke access.`,
+    Description: `Sahaba Cloud Intelligence read-only role (template v${TEMPLATE_VERSION}). Grants read access to resource configuration (no data, secrets or logs are readable). Delete this stack to revoke access.`,
     Metadata: { SahabaTemplateVersion: TEMPLATE_VERSION, Profiles: profiles },
     Resources: {
       SahabaReadOnlyRole: {

@@ -5,6 +5,7 @@
  */
 import type { CloudRelationship, CloudResource, JsonObject, JsonValue, PermissionProfile, RelationshipKind } from '../../../src/cloud/model.ts'
 import { resourceUid } from '../../../src/cloud/model.ts'
+import { failedOperation } from '../core.ts'
 
 export interface AwsCredentials {
   accessKeyId: string
@@ -31,6 +32,8 @@ export interface CollectorOutput {
   /** True when some sub-calls failed or a safety cap was reached; the stage is recorded as partial. */
   partial: boolean
   warnings: string[]
+  /** First API call that failed inside a partial stage, for example CloudTrail.GetEventSelectors. */
+  failedOperation?: string | null
 }
 
 export interface Collector {
@@ -85,8 +88,9 @@ export async function forEachPage<T>(
 
 /* ------------------------------------------------------------------ sanitizing untrusted strings */
 
+// Line and paragraph separators are included: some YAML parsers treat them as line breaks (a tag could inject lines).
 // eslint-disable-next-line no-control-regex
-const CONTROL = /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g
+const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/g
 
 export function clean(v: unknown, max = 256): string | null {
   if (v === undefined || v === null) return null
@@ -299,6 +303,7 @@ export async function forEachLimited<T>(items: T[], limit: number, fn: (item: T)
         // The platform's subrequest limit surfaces as a plain Error; name it so the stage can explain it.
         const name = /subrequest/i.test(String((err as { message?: string })?.message ?? '')) ? 'SubrequestLimit' : ((err as { name?: string })?.name ?? 'Error')
         if (out.warnings.length < 20) out.warnings.push(`${label}:${name}`)
+        if (!out.failedOperation) out.failedOperation = failedOperation(err)
       }
     }
   })

@@ -32,6 +32,12 @@ beforeAll(async () => {
       const body = Buffer.concat(chunks).toString('utf8')
       const op = /Action=(\w+)/.exec(body)?.[1] ?? String(req.headers['x-amz-target'] ?? 'unknown')
       seen.push({ op, body })
+      // The customer role enforces its ExternalId: the platform's random probe ExternalId is refused.
+      if (op === 'AssumeRole' && /ExternalId=sahaba-probe-/.test(body)) {
+        res.writeHead(403, { 'content-type': 'text/xml' })
+        res.end('<ErrorResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/"><Error><Type>Sender</Type><Code>AccessDenied</Code><Message>denied</Message></Error><RequestId>r</RequestId></ErrorResponse>')
+        return
+      }
       if (op === 'AssumeRole' || op === 'GetCallerIdentity') {
         res.writeHead(200, { 'content-type': 'text/xml' })
         res.end(sts(op))
@@ -116,7 +122,7 @@ describe('request accounting', () => {
     expect(seen).toHaveLength(1)
   })
 
-  it('counts STS separately: three requests on a cold cache, two when the broker session is cached', async () => {
+  it('counts STS separately: four requests on a cold cache, three when the broker session is cached (one is the ExternalId probe)', async () => {
     const env = {
       SAHABA_AWS_ACCESS_KEY_ID: 'AKIATEST',
       SAHABA_AWS_SECRET_ACCESS_KEY: 'fake',
@@ -127,11 +133,11 @@ describe('request accounting', () => {
     const role = `arn:aws:iam::${ACCOUNT}:role/SahabaCloudIntelligenceReadOnly`
     const cold = new RequestBudget(100)
     await assumeCustomerRole(env, role, 'sahaba-x', 'sahaba-scan', cold)
-    expect(cold.stats).toMatchObject({ operations: 3, stsOperations: 3, httpAttempts: 3, stsAttempts: 3, byOperation: { 'STS.AssumeRole': 2, 'STS.GetCallerIdentity': 1 } })
+    expect(cold.stats).toMatchObject({ operations: 4, stsOperations: 4, httpAttempts: 4, stsAttempts: 4, byOperation: { 'STS.AssumeRole': 3, 'STS.GetCallerIdentity': 1 } })
     const warm = new RequestBudget(100)
     await assumeCustomerRole(env, role, 'sahaba-x', 'sahaba-scan', warm)
-    expect(warm.stats).toMatchObject({ stsOperations: 2, stsAttempts: 2 })
-    expect(seen).toHaveLength(5)
+    expect(warm.stats).toMatchObject({ stsOperations: 3, stsAttempts: 3 })
+    expect(seen).toHaveLength(7)
     // Accounting records operation names and counts only: nothing from request bodies or credentials.
     expect(JSON.stringify([cold.stats, warm.stats])).not.toMatch(/AKIATEST|fake|ExternalId|sahaba-x/)
   })

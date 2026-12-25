@@ -40,13 +40,15 @@ export async function call(env: CloudEnv, user: User, method: string, path: stri
 }
 
 /** Mocks STS: the broker hop always succeeds; the customer hop succeeds only with the expected ExternalId. */
-export function mockSts(opts: { accountId: string; externalId?: () => string | undefined; identityAccount?: string }) {
+/** By default the customer role enforces an ExternalId, so the platform's random probe ExternalId is refused. */
+export function mockSts(opts: { accountId: string; externalId?: () => string | undefined; identityAccount?: string; externalIdEnforced?: boolean }) {
   const sts = mockClient(STSClient)
   const creds = (tag: string) => ({ Credentials: { AccessKeyId: `ASIA${tag}`, SecretAccessKey: FAKE_SECRET, SessionToken: FAKE_SESSION_TOKEN, Expiration: new Date(Date.now() + 900_000) } })
   sts.on(AssumeRoleCommand).callsFake((input: { RoleArn: string; ExternalId?: string }) => {
     if (input.RoleArn === BROKER_ARN) return creds('BROKER')
     const expected = opts.externalId?.()
-    if (!input.RoleArn.includes(`::${opts.accountId}:`) || (expected && input.ExternalId !== expected)) {
+    const probeRefused = opts.externalIdEnforced !== false && Boolean(input.ExternalId?.startsWith('sahaba-probe-'))
+    if (!input.RoleArn.includes(`::${opts.accountId}:`) || (expected && input.ExternalId !== expected) || probeRefused) {
       throw Object.assign(new Error('User is not authorized to perform: sts:AssumeRole ' + FAKE_SECRET), { name: 'AccessDenied' })
     }
     return creds('CUSTOMER')
