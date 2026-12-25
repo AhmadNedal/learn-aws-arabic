@@ -396,3 +396,11 @@ CPU per step is another limit, and it has not been measured. Workers Paid remain
 - Local Workflows runtime (wrangler dev): a scan of the 1,000-resource seed gave the same 1,019 resources and 2,160 findings as
   before, with stages in parallel.
 - Not yet run on Cloudflare.
+
+## 18. Global collectors and region restrictions (first live pilot, 2026-12-25)
+
+The first live scans ran against an account whose every API call outside eu-north-1 was refused (all stages in us-east-2 ended with `insufficient_permission`, while IAM, S3, Route 53 and CloudFront answered). That pattern matches an organization SCP that denies regions and exempts global services. CloudTrail was collected in us-east-1 like the truly global services, so it was refused too.
+
+- A global collector now declares `globalRegion`. `home` (default) keeps us-east-1 for IAM, S3 listing, Route 53 and CloudFront. `scan` uses the first region of the scan; CloudTrail uses it, since multi-region trails are visible from every region as shadow trails.
+- The scan verification reports a region where every stage was refused as `regions_blocked`, with advice to remove the region or ask the organization administrator, instead of leaving dozens of unrelated permission errors.
+

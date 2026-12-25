@@ -1564,6 +1564,11 @@ export const ar = {
         state: { pass: 'كل الشروط متحققة', warn: 'ملاحظات بسيطة', fail: 'شروط غير متحققة' },
         check: {
           stages_complete: { title: 'اكتمال الخطوات', detail: (v: Record<string, number>) => (v.incomplete ? `${v.incomplete} من ${v.total} خطوة لم تكتمل.` : `اكتملت كل الخطوات (${v.total}).`) },
+          regions_blocked: {
+            title: 'مناطق مرفوضة بالكامل',
+            detail: (v: Record<string, number>) =>
+              v.regions ? `${v.regions} منطقة رفضت كل الطلبات. غالباً حسابك ضمن AWS Organizations وسياسة SCP تمنع هذه المناطق. احذفها من مناطق الاتصال أو اطلب السماح بها من مسؤول المنظمة.` : 'لا توجد منطقة مرفوضة بالكامل.',
+          },
           platform_limits: { title: 'حدود المنصة', detail: (v: Record<string, number>) => (v.stages ? `${v.stages} خطوة توقفت بسبب حدود المنصة أو انتهاء المهلة.` : 'لم تتوقف أي خطوة بسبب حدود المنصة.') },
           read_only: {
             title: 'قراءة فقط',

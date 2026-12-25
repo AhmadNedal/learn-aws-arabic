@@ -21,7 +21,7 @@ export const SLOW_SCAN_MS = 10 * 60_000
 
 export type CheckState = 'pass' | 'warn' | 'fail'
 export interface VerificationCheck {
-  id: 'stages_complete' | 'platform_limits' | 'read_only' | 'throttling' | 'duration' | 'evidence'
+  id: 'stages_complete' | 'regions_blocked' | 'platform_limits' | 'read_only' | 'throttling' | 'duration' | 'evidence'
   state: CheckState
   /** Numbers that explain the result (counts, milliseconds). */
   values: Record<string, number>
@@ -53,6 +53,17 @@ export async function verifyScan(db: D1Database, scan: ScanLike): Promise<ScanVe
   const rows = stages.results
   const bad = rows.filter((r) => r.status !== 'succeeded' && r.status !== 'skipped')
   const limited = rows.filter((r) => r.error_code && PLATFORM_LIMIT_CODES.includes(r.error_code))
+  // A region where every stage was refused is blocked for this account as a whole (typically an organization SCP that
+  // denies regions, or a condition on aws:RequestedRegion), not missing one permission.
+  const byRegion = new Map<string, { total: number; denied: number }>()
+  for (const r of rows) {
+    if (r.region === 'global') continue
+    const v = byRegion.get(r.region) ?? { total: 0, denied: 0 }
+    v.total++
+    if (r.status === 'insufficient_permission') v.denied++
+    byRegion.set(r.region, v)
+  }
+  const blocked = [...byRegion].filter(([, v]) => v.total >= 3 && v.denied === v.total).map(([region]) => region)
 
   const steps = await db
     .prepare('SELECT operation_counts, throttled, retries FROM cloud_step_metrics WHERE scan_id = ?')
@@ -84,6 +95,7 @@ export async function verifyScan(db: D1Database, scan: ScanLike): Promise<ScanVe
 
   const checks: VerificationCheck[] = [
     { id: 'stages_complete', state: rows.length && !bad.length ? 'pass' : 'fail', values: { total: rows.length, incomplete: bad.length }, items: bad.slice(0, 12).map(label) },
+    { id: 'regions_blocked', state: blocked.length ? 'warn' : 'pass', values: { regions: blocked.length }, items: blocked.slice(0, 12) },
     { id: 'platform_limits', state: limited.length ? 'fail' : 'pass', values: { stages: limited.length }, items: limited.slice(0, 12).map(label) },
     // No recorded calls means the accounting is missing, which cannot prove anything.
     { id: 'read_only', state: writes.length ? 'fail' : total ? 'pass' : 'warn', values: { operations: ops.size, requests: total, nonRead: writes.length }, items: writes.slice(0, 12) },

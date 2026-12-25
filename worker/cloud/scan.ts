@@ -730,7 +730,8 @@ async function collectStage({ env, budget }: StepMeasure, plan: Plan, scanId: st
   )
   try {
     const s = await session(env, plan.connectionId, plan.roleArn, plan.externalId, scanId, budget)
-    const ctx = collectorContext(env, s, region === 'global' ? HOME_REGION : region, budget)
+    const callRegion = region !== 'global' ? region : collector.globalRegion === 'scan' && plan.regions[0] ? plan.regions[0] : HOME_REGION
+    const ctx = collectorContext(env, s, callRegion, budget)
     const out = await withTimeout(collector.run(ctx), COLLECTOR_TIMEOUT_MS)
     if (budget.cancelled) throw Object.assign(new Error('cancelled'), { name: 'ScanCancelled' })
     // Every resource must carry this account's ID.

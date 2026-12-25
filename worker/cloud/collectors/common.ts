@@ -40,6 +40,12 @@ export interface Collector {
   id: string
   service: string
   scope: 'regional' | 'global'
+  /**
+   * Region a global collector calls. 'home' (default) is us-east-1, where truly global services (IAM, S3 listing,
+   * Route 53, CloudFront) answer. 'scan' is the first region of the scan, for account-wide views served by a regional API
+   * (CloudTrail), so accounts that may only use some regions (an organization's region-deny SCP) still answer.
+   */
+  globalRegion?: 'home' | 'scan'
   profile: PermissionProfile
   /** IAM actions the collector calls. Used to generate the CloudFormation template and checked by tests. */
   actions: string[]

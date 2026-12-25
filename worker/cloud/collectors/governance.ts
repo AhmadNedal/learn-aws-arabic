@@ -241,9 +241,10 @@ export const kmsCollector: Collector = {
 export const cloudTrailCollector: Collector = {
   id: 'cloudtrail',
   service: 'cloudtrail',
-  // Global: a multi-region trail is visible from every region as a shadow trail, so one call in the home region finds
-  // every trail that covers the account, whatever its home region. Single-region trails elsewhere cover only their region.
+  // Global: a multi-region trail is visible from every region as a shadow trail, so one call in the scan's first region
+  // finds every trail that covers the account, whatever its home region. Single-region trails elsewhere cover only their region.
   scope: 'global',
+  globalRegion: 'scan',
   profile: 'security',
   actions: ['cloudtrail:DescribeTrails', 'cloudtrail:GetTrailStatus', 'cloudtrail:GetEventSelectors'],
   resourceTypes: ['cloudtrail.trail'],

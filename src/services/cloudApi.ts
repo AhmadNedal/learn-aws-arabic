@@ -152,7 +152,7 @@ const qs = (params: Record<string, string | string[] | undefined>) => {
 
 export type CheckState = 'pass' | 'warn' | 'fail'
 export interface VerificationCheck {
-  id: 'stages_complete' | 'platform_limits' | 'read_only' | 'throttling' | 'duration' | 'evidence'
+  id: 'stages_complete' | 'regions_blocked' | 'platform_limits' | 'read_only' | 'throttling' | 'duration' | 'evidence'
   state: CheckState
   values: Record<string, number>
   items: string[]

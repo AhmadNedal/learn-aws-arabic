@@ -248,6 +248,34 @@ describe('end-to-end scan (mocked AWS)', () => {
     expect(f.data.findings.map((x: { rule_id: string }) => x.rule_id)).not.toContain('sec.cloudtrail.enabled')
   })
 
+  it('reads CloudTrail from the first scanned region, so a region-deny policy on us-east-1 does not hide it', async () => {
+    const env = await testEnv()
+    mocks.EC2Client.on(DescribeRegionsCommand).resolves({ Regions: [{ RegionName: 'eu-north-1' }, { RegionName: 'us-east-1' }] })
+    const id = await activeConnection(env)
+    expect((await call(env, USER_A, 'PATCH', `/api/cloud/connections/${id}`, { regions: ['eu-north-1'] })).status).toBe(200)
+    const regions: string[] = []
+    mocks.CloudTrailClient.on(DescribeTrailsCommand).callsFake(async (_input: unknown, getClient: () => { config: { region: () => Promise<string> } }) => {
+      regions.push(await getClient().config.region())
+      return { trailList: [] }
+    })
+    const s = await scan(env, id)
+    expect(s.stages.find((x: { collector: string }) => x.collector === 'cloudtrail').status).toBe('succeeded')
+    expect(regions).toEqual(['eu-north-1'])
+  })
+
+  it('flags a region where every stage was refused as blocked as a whole', async () => {
+    const env = await testEnv()
+    const id = await activeConnection(env)
+    const s = await scan(env, id)
+    for (const c of ['ec2-compute', 'lambda', 'rds']) {
+      await env.DB.prepare("INSERT INTO cloud_scan_stages (scan_id, region, collector, status, item_count, error_code, started_at, finished_at) VALUES (?, 'us-east-2', ?, 'insufficient_permission', 0, 'AccessDenied', 0, 0)").bind(s.scan.id, c).run()
+    }
+    const v = (await call(env, USER_A, 'GET', `/api/cloud/scans/${s.scan.id}`)).data.verification
+    expect(v.checks.find((x: { id: string }) => x.id === 'regions_blocked')).toMatchObject({ state: 'warn', items: ['us-east-2'] })
+    // A region with one refused stage among successful ones is a missing permission, not a blocked region.
+    expect(v.checks.find((x: { id: string }) => x.id === 'regions_blocked').items).not.toContain('us-east-1')
+  })
+
   it('fails only the scan when the platform identity is missing, leaving the connection active', async () => {
     const env = await testEnv()
     const id = await activeConnection(env)
