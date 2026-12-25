@@ -283,6 +283,24 @@ export const MIGRATIONS: Migration[] = [
     // The API call that failed in a stage (for example CloudTrail.DescribeTrails), so a missing permission names itself.
     statements: ['ALTER TABLE cloud_scan_stages ADD COLUMN error_operation TEXT'],
   },
+  {
+    version: 8,
+    name: 'beta_feedback',
+    statements: [
+      `CREATE TABLE IF NOT EXISTS cloud_feedback (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        connection_id TEXT REFERENCES cloud_connections(id) ON DELETE SET NULL,
+        category TEXT NOT NULL,
+        rating INTEGER,
+        message TEXT NOT NULL,
+        page TEXT,
+        contact_ok INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+      )`,
+      'CREATE INDEX IF NOT EXISTS cloud_feedback_created ON cloud_feedback (created_at)',
+    ],
+  },
 ]
 
 /** Applies pending migrations in order and records them in schema_migrations. */

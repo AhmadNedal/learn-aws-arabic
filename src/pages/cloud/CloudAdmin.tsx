@@ -4,7 +4,7 @@ import { Activity } from 'lucide-react'
 import { Badge, Card, Ltr, PageHeader, Spinner } from '@/components/common/ui'
 import { ErrorNote, Stat } from '@/components/cloud/common'
 import { useCloudData } from '@/components/cloud/helpers'
-import { cloudApi, type PlatformMetrics } from '@/services/cloudApi'
+import { cloudApi, type FeedbackItem, type PlatformMetrics } from '@/services/cloudApi'
 import { t } from '@/localization'
 import { cn } from '@/utils/cn'
 
@@ -28,6 +28,47 @@ function Daily({ rows }: { rows: PlatformMetrics['scans']['daily'] }) {
         </div>
       ))}
     </div>
+  )
+}
+
+function Feedback() {
+  const { data } = useCloudData(() => cloudApi.adminFeedback(), [])
+  if (!data) return null
+  const total = Object.values(data.counts).reduce((x, y) => x + y, 0)
+  return (
+    <Card className="p-5">
+      <div className="mb-3 flex flex-wrap items-center gap-2">
+        <h2 className="font-semibold">{a.feedback}</h2>
+        <span className="text-xs text-muted">{a.feedbackSummary(total, data.averageRating)}</span>
+        <span className="ms-auto flex flex-wrap gap-1">
+          {Object.entries(data.counts).map(([k, n]) => (
+            <Badge key={k}>{`${c.feedback.categories[k as FeedbackItem['category']] ?? k} · ${n}`}</Badge>
+          ))}
+        </span>
+      </div>
+      {data.items.length === 0 ? (
+        <p className="text-sm text-muted">{a.noFeedback}</p>
+      ) : (
+        <ul className="divide-y divide-line">
+          {data.items.map((f) => (
+            <li key={f.id} className="space-y-1 py-3 text-sm">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-muted">
+                <Badge tone={f.category === 'wrong_finding' || f.category === 'bug' ? 'warning' : 'neutral'}>{c.feedback.categories[f.category]}</Badge>
+                {f.rating !== null && <Ltr className="text-aws">{'★'.repeat(f.rating) + '☆'.repeat(5 - f.rating)}</Ltr>}
+                <span>{new Date(f.createdAt).toLocaleString('ar')}</span>
+                {f.page && (
+                  <span>
+                    {a.feedbackPage}: <Ltr className="font-mono">{f.page}</Ltr>
+                  </span>
+                )}
+                <span className="ms-auto">{f.email ? <Ltr>{f.email}</Ltr> : a.feedbackAnonymous}</span>
+              </div>
+              <p className="whitespace-pre-wrap">{f.message}</p>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
   )
 }
 
@@ -150,6 +191,7 @@ export default function CloudAdmin() {
               <p className="mt-4 text-xs text-subtle">{a.usageNote}</p>
             </Card>
           </div>
+          <Feedback />
           <p className="flex items-center gap-2 text-xs text-subtle">
             <Activity className="size-3.5" />
             {a.privacy}

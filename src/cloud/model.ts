@@ -54,6 +54,22 @@ export const CreateConnectionInput = z.object({
 
 export const ValidateConnectionInput = z.object({ roleArn: RoleArn })
 
+export const FEEDBACK_CATEGORIES = ['bug', 'wrong_finding', 'idea', 'other'] as const
+export type FeedbackCategory = (typeof FEEDBACK_CATEGORIES)[number]
+export const FeedbackInput = z.object({
+  category: z.enum(FEEDBACK_CATEGORIES),
+  rating: z.number().int().min(1).max(5).nullable().optional(),
+  message: z.string().trim().min(3).max(2000),
+  // The page the feedback was sent from, so a report about a finding or a scan can be found again.
+  page: z
+    .string()
+    .max(200)
+    .regex(/^\/cloud(\/[A-Za-z0-9._~%-]*)*$/)
+    .optional(),
+  connectionId: z.string().uuid().optional(),
+  contactOk: z.boolean().default(false),
+})
+
 export const UpdateConnectionInput = z
   .object({
     label: z.string().trim().min(1).max(80).optional(),

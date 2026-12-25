@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
-import { Outlet } from 'react-router'
-import { CloudCog, LogIn, ServerOff } from 'lucide-react'
+import { Link, Outlet } from 'react-router'
+import { CloudCog, FlaskConical, LogIn, ServerOff } from 'lucide-react'
+import { FeedbackButton } from '@/components/cloud/FeedbackButton'
 import { Button } from '@/components/common/Button'
 import { EmptyState, Spinner } from '@/components/common/ui'
 import { useAuthModal } from '@/components/account/AuthModal'
@@ -60,7 +61,18 @@ export default function CloudLayout() {
     )
   return (
     <div data-clarity-mask="true">
+      <div className="mb-5 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-aws/25 bg-aws/[0.06] px-4 py-2.5 text-sm">
+        <span className="inline-flex items-center gap-1.5 font-medium text-aws">
+          <FlaskConical className="size-4" />
+          {t.cloud.beta.title}
+        </span>
+        <span className="text-muted">{t.cloud.beta.text}</span>
+        <Link to="/cloud/data" className="ms-auto text-accent hover:underline">
+          {t.cloud.beta.dataLink}
+        </Link>
+      </div>
       <Outlet />
+      <FeedbackButton />
     </div>
   )
 }

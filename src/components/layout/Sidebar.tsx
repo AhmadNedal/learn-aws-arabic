@@ -29,6 +29,7 @@ function Item({ item, collapsed, onNavigate }: { item: NavItem; collapsed: boole
           {isActive && <span className="absolute inset-y-2 start-0 w-[3px] rounded-full bg-aws" />}
           <item.icon className={cn('size-[1.15rem] shrink-0', isActive ? 'text-aws' : '')} strokeWidth={1.8} />
           {!collapsed && <span className="truncate">{item.label}</span>}
+          {!collapsed && item.badge && <span className="ms-auto rounded-full border border-aws/40 px-1.5 py-px text-[0.65rem] font-medium text-aws">{item.badge}</span>}
         </>
       )}
     </NavLink>

@@ -58,3 +58,9 @@ Lambda functions, ECS task definitions and Step Functions are inventoried only i
 Follow PILOT_CHECKLIST.md: preconditions, 14 scenarios each with its automated pre-check, the measurements to record with
 `scripts/cloudflare-validation.ts` and `wrangler tail`, read-only verification queries, and stop conditions. At the end, delete the
 stack and confirm the next scan fails cleanly and marks the connection as `error`.
+
+## Public beta
+
+- Every Cloud Intelligence page shows a beta notice and a feedback button. Feedback (`POST /api/cloud/feedback`, 10 per user per hour) stores the category (wrong finding, bug, idea, other), an optional 1 to 5 rating, the message (up to 2,000 characters), the page path and, if it belongs to the sender, the connection id. The operator reads it on `/cloud/admin`; the sender's e-mail is shown only if they ticked the contact box. Feedback is deleted with the user's account.
+- `/cloud/data` explains what Sahaba reads, never reads, stores and how to revoke access. Its list of allowed and denied actions comes from `GET /api/cloud/permissions`, which is built from the same code as the role template, so it cannot drift from it.
+

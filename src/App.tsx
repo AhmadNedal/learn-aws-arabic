@@ -55,6 +55,7 @@ const CloudSettings = lazy(() => import('@/pages/cloud/CloudSettings'))
 const CloudReport = lazy(() => import('@/pages/cloud/CloudReport'))
 const CloudExamples = lazy(() => import('@/pages/cloud/CloudExamples'))
 const CloudAdmin = lazy(() => import('@/pages/cloud/CloudAdmin'))
+const CloudData = lazy(() => import('@/pages/cloud/CloudData'))
 
 function PageFallback() {
   return (
@@ -164,6 +165,7 @@ const router = createBrowserRouter([
               { path: 'connect', element: page(<CloudConnect />) },
               { path: 'examples', element: page(<CloudExamples />) },
               { path: 'admin', element: page(<CloudAdmin />) },
+              { path: 'data', element: page(<CloudData />) },
               { path: ':id/report', element: page(<CloudReport />) },
               {
                 path: ':id',

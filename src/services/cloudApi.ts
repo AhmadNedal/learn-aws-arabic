@@ -180,6 +180,23 @@ export interface PlatformMetrics {
   connections: { byStatus: Record<string, number>; users: number }
 }
 
+export type FeedbackCategory = 'bug' | 'wrong_finding' | 'idea' | 'other'
+export interface FeedbackItem {
+  id: string
+  category: FeedbackCategory
+  rating: number | null
+  message: string
+  page: string | null
+  email: string | null
+  createdAt: number
+}
+export interface PermissionsView {
+  profiles: { profile: PermissionProfile; services: { service: string; actions: string[] }[] }[]
+  denied: string[]
+  deniedUnlessWorkload: string[]
+  roleName: string
+}
+
 export const cloudApi = {
   status: () =>
     call<{ platformConfigured: boolean; scansAvailable: boolean; aiConfigured: boolean; roleName: string; templateVersion: number; profiles: PermissionProfile[]; supportedRegions: string[]; operator?: boolean }>('/api/cloud/status'),
@@ -196,6 +213,10 @@ export const cloudApi = {
   scans: (id: string) => call<{ scans: ScanView[] }>(`${base(id)}/scans`),
   scan: (scanId: string) => call<{ scan: ScanView; stages: StageView[]; verification?: ScanVerification | null }>(`/api/cloud/scans/${encodeURIComponent(scanId)}`),
   adminMetrics: (days: number) => call<{ metrics: PlatformMetrics }>(`/api/cloud/admin/metrics?days=${days}`),
+  adminFeedback: () => call<{ items: FeedbackItem[]; counts: Record<string, number>; averageRating: number | null }>('/api/cloud/admin/feedback'),
+  sendFeedback: (input: { category: FeedbackCategory; rating?: number | null; message: string; page?: string; connectionId?: string; contactOk: boolean }) =>
+    call<{ id: string }>('/api/cloud/feedback', { method: 'POST', body: JSON.stringify(input) }),
+  permissions: () => call<PermissionsView>('/api/cloud/permissions'),
   cancelScan: (scanId: string) => call<{ ok: boolean }>(`/api/cloud/scans/${encodeURIComponent(scanId)}/cancel`, { method: 'POST', body: '{}' }),
   overview: (id: string) =>
     call<{

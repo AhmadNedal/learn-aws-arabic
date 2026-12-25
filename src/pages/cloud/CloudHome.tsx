@@ -1,5 +1,5 @@
 import { Link, useNavigate } from 'react-router'
-import { Activity, CheckCircle2, CloudCog, Lightbulb, Plus, ShieldCheck } from 'lucide-react'
+import { Activity, CheckCircle2, CloudCog, Eye, Lightbulb, Plus, ShieldCheck } from 'lucide-react'
 import { Button } from '@/components/common/Button'
 import { Badge, EmptyState, Ltr, PageHeader, Spinner } from '@/components/common/ui'
 import { ErrorNote, Notice } from '@/components/cloud/common'
@@ -43,6 +43,10 @@ export default function CloudHome() {
           <Link to="/cloud/examples" className="inline-flex items-center gap-1.5 text-accent hover:underline">
             <Lightbulb className="size-4" />
             {c.links.examples}
+          </Link>
+          <Link to="/cloud/data" className="inline-flex items-center gap-1.5 text-accent hover:underline">
+            <Eye className="size-4" />
+            {c.links.data}
           </Link>
           {data?.status.operator && (
             <Link to="/cloud/admin" className="inline-flex items-center gap-1.5 text-accent hover:underline">

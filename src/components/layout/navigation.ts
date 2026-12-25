@@ -6,6 +6,8 @@ export interface NavItem {
   label: string
   icon: LucideIcon
   end?: boolean
+  /** Short tag shown after the label, for example a beta marker. */
+  badge?: string
 }
 
 export const navGroups: { title?: string; items: NavItem[] }[] = [
@@ -22,7 +24,7 @@ export const navGroups: { title?: string; items: NavItem[] }[] = [
   },
   {
     title: t.cloud.nav.section,
-    items: [{ to: '/cloud', label: t.cloud.nav.home, icon: CloudCog }],
+    items: [{ to: '/cloud', label: t.cloud.nav.home, icon: CloudCog, badge: t.cloud.beta.badge }],
   },
   {
     title: t.nav.learnSection,

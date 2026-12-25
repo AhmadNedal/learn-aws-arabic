@@ -129,7 +129,7 @@ export function classifyAwsError(err: unknown): 'throttled' | 'access_denied' | 
 /* ------------------------------------------------------------------ audit */
 
 export type AuditAction =
-  'connection_created' | 'connection_validated' | 'connection_validation_failed' | 'connection_updated' | 'connection_disconnected' | 'scan_started' | 'scan_cancelled' | 'report_exported' | 'advisor_question'
+  'connection_created' | 'connection_validated' | 'connection_validation_failed' | 'connection_updated' | 'connection_disconnected' | 'scan_started' | 'scan_cancelled' | 'report_exported' | 'advisor_question' | 'feedback_submitted'
 
 export async function audit(db: D1Database, userId: string, action: AuditAction, outcome: 'success' | 'failure', connectionId: string | null = null, detail: string | null = null) {
   await db

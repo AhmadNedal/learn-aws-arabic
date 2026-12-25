@@ -6,16 +6,17 @@
 import { z } from 'zod'
 import { buildCloudGraph, compareGraphs, type CloudGraph } from '../../src/cloud/architecture.ts'
 import { dailyTotals, detectAnomalies, naiveForecast, summarizeCosts } from '../../src/cloud/analytics.ts'
-import { CreateConnectionInput, UpdateConnectionInput, ValidateConnectionInput } from '../../src/cloud/model.ts'
+import { CreateConnectionInput, FeedbackInput, type PermissionProfile, UpdateConnectionInput, ValidateConnectionInput } from '../../src/cloud/model.ts'
 import type { User } from '../auth.ts'
 import { rateLimit } from '../db.ts'
 import { json } from '../http.ts'
 import { AdvisorQuestion, askAdvisor, type AdvisorContext } from './advisor.ts'
 import { SUPPORTED_REGIONS } from './collectors/registry.ts'
+import { listFeedback, submitFeedback } from './feedback.ts'
 import { createConnection, disconnectConnection, getConnection, listConnections, publicConnection, templateFor, updateConnection, validateConnection } from './connections.ts'
 import { audit, CloudError, type CloudEnv, log } from './core.ts'
 import { loadRelationships, loadResources, toStoredResource } from './inventory.ts'
-import { PROFILE_DESCRIPTIONS, ROLE_NAME, TEMPLATE_VERSION } from './permissions.ts'
+import { actionsFor, DATA_DENY_ACTIONS, PROFILE_DESCRIPTIONS, ROLE_NAME, SENSITIVE_METADATA_ACTIONS, TEMPLATE_VERSION } from './permissions.ts'
 import { cancelScan, getScanForUser, listScans, publicScan, scanAccounting, scanStages, scanSteps, startScan, type ExecutionContextLike } from './scan.ts'
 import { isOperator, platformMetrics, verifyScan } from './monitoring.ts'
 import { loadCostMeta, loadCosts } from './telemetry.ts'
@@ -98,9 +99,30 @@ async function route(path: string, request: Request, env: CloudEnv, user: User, 
   }
 
   // Aggregate platform health for the operator only; anyone else gets the same 404 as an unknown route.
-  if (parts[0] === 'admin' && parts[1] === 'metrics' && parts.length === 2 && m === 'GET') {
+  if (parts[0] === 'admin' && parts.length === 2 && m === 'GET') {
     if (!isOperator(env, user)) throw new CloudError('not_found', 404)
-    return json({ metrics: await platformMetrics(db, intParam(url, 'days', 7, 90)) })
+    if (parts[1] === 'metrics') return json({ metrics: await platformMetrics(db, intParam(url, 'days', 7, 90)) })
+    if (parts[1] === 'feedback') return json(await listFeedback(db))
+    throw new CloudError('not_found', 404)
+  }
+
+  if (parts[0] === 'feedback' && parts.length === 1 && m === 'POST') {
+    await limit(env, `cloud-feedback:${user.id}`, 10, 3600)
+    const input = await body(request, FeedbackInput)
+    return json({ id: await submitFeedback(db, user.id, input) }, 201)
+  }
+
+  // What each permission profile lets Sahaba call, straight from the collectors that generate the role template.
+  if (parts[0] === 'permissions' && parts.length === 1 && m === 'GET') {
+    const profiles = (Object.keys(PROFILE_DESCRIPTIONS) as PermissionProfile[]).map((profile) => {
+      const services = new Map<string, string[]>()
+      for (const a of actionsFor([profile])) {
+        const service = a.split(':')[0]
+        services.set(service, [...(services.get(service) ?? []), a])
+      }
+      return { profile, services: [...services].map(([service, actions]) => ({ service, actions })).sort((a, b) => a.service.localeCompare(b.service)) }
+    })
+    return json({ profiles, denied: [...DATA_DENY_ACTIONS].sort(), deniedUnlessWorkload: [...SENSITIVE_METADATA_ACTIONS].sort(), roleName: ROLE_NAME })
   }
 
   if (parts[0] === 'scans' && parts[1]) {
