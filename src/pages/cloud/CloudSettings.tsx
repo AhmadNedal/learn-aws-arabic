@@ -65,6 +65,16 @@ export default function CloudSettings() {
     }
   }
 
+  if (connection.kind === 'sandbox')
+    return (
+      <div className="max-w-3xl space-y-4">
+        <Notice tone="warning">{c.lab.workspaceNote}</Notice>
+        <ButtonLink variant="primary" to="/cloud/lab">
+          {c.lab.backToLab}
+        </ButtonLink>
+      </div>
+    )
+
   return (
     <div className="max-w-3xl space-y-8">
       <section>

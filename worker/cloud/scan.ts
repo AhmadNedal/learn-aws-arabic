@@ -12,6 +12,8 @@ import { countingDb, type DbCounters } from './instrument.ts'
 import { collectorById, collectorsFor, DEFAULT_REGIONS, HOME_REGION } from './collectors/registry.ts'
 import { audit, awsErrorName, classifyAwsError, CloudError, type CloudEnv, failedOperation, log, newId, type WorkflowBinding } from './core.ts'
 import { getConnection, getConnectionById } from './connections.ts'
+import { loadSandbox, sandboxContext } from './sandbox.ts'
+import { SANDBOX_COLLECTORS, SANDBOX_REGION } from '../../src/cloud/sandbox.ts'
 import { persistStage, reconcileRemovals, loadResources } from './inventory.ts'
 import { collectCosts, collectMetrics, METRIC_TYPES } from './telemetry.ts'
 
@@ -99,7 +101,7 @@ export function maxActiveScans(env: CloudEnv) {
 export async function startScan(env: CloudEnv, exec: ExecutionContextLike | null, userId: string, connectionId: string) {
   const db = env.DB
   const c = await getConnection(db, userId, connectionId)
-  if (c.status !== 'active' || !c.roleArn) throw new CloudError('connection_not_active', 409)
+  if (c.status !== 'active' || (!c.roleArn && c.kind !== 'sandbox')) throw new CloudError('connection_not_active', 409)
   if (!env.SCAN_WORKFLOW && env.CLOUD_INLINE_SCANS !== 'true') throw new CloudError('scans_unavailable', 503)
   const now = Date.now()
   await db
@@ -111,10 +113,14 @@ export async function startScan(env: CloudEnv, exec: ExecutionContextLike | null
   // One active scan per AWS account across all connections, and a platform-wide ceiling on concurrent scans, so fan-out
   // cannot be multiplied by registering the same account many times.
   const recent = now - STALE_SCAN_MS
-  const sameAccount = await db
-    .prepare("SELECT s.id FROM cloud_scans s JOIN cloud_connections c ON c.id = s.connection_id WHERE c.aws_account_id = ? AND s.status IN ('queued', 'running') AND s.created_at >= ? LIMIT 1")
-    .bind(c.awsAccountId, recent)
-    .first<{ id: string }>()
+  // Lab accounts all share the simulated account id and make no AWS calls, so they are exempt from the account check.
+  const sameAccount =
+    c.kind === 'sandbox'
+      ? null
+      : await db
+          .prepare("SELECT s.id FROM cloud_scans s JOIN cloud_connections c ON c.id = s.connection_id WHERE c.aws_account_id = ? AND s.status IN ('queued', 'running') AND s.created_at >= ? LIMIT 1")
+          .bind(c.awsAccountId, recent)
+          .first<{ id: string }>()
   if (sameAccount) throw new CloudError('scan_in_progress', 409)
   const running = await db.prepare("SELECT COUNT(*) AS n FROM cloud_scans WHERE status IN ('queued', 'running') AND created_at >= ?").bind(recent).first<{ n: number }>()
   if ((running?.n ?? 0) >= maxActiveScans(env)) throw new CloudError('platform_busy', 503)
@@ -227,6 +233,8 @@ export interface Plan {
   metrics: boolean
   costs: boolean
   recordChanges: boolean
+  /** A lab account: collectors read the simulated state, no AWS session exists. */
+  sandbox?: boolean
 }
 
 async function cancelled(db: D1Database, scanId: string) {
@@ -437,13 +445,20 @@ export async function runScan(env: CloudEnv, scanId: string, step: StepRunner) {
       // 'running' is accepted so that a retried plan step continues the same scan instead of stranding it.
       if (!scan || (scan.status !== 'queued' && scan.status !== 'running') || scan.cancel_requested) return null
       const c = await getConnectionById(d, scan.connection_id)
-      if (!c || c.status !== 'active' || !c.roleArn || !c.awsAccountId) {
+      const sandbox = c?.kind === 'sandbox'
+      if (!c || c.status !== 'active' || (!c.roleArn && !sandbox) || !c.awsAccountId) {
         await finish(d, scanId, 'failed', 'connection_not_active')
         return null
       }
       await d.prepare("UPDATE cloud_scans SET status = 'running', phase = 'planning', started_at = COALESCE(started_at, ?) WHERE id = ? AND status IN ('queued', 'running')").bind(Date.now(), scanId).run()
+      if (sandbox) {
+        const stages = SANDBOX_COLLECTORS.map((collector) => ({ region: SANDBOX_REGION, collector }))
+        const previous = await d.prepare("SELECT COUNT(*) AS n FROM cloud_scans WHERE connection_id = ? AND id != ? AND status IN ('succeeded', 'partial')").bind(c.id, scanId).first<{ n: number }>()
+        await d.prepare("UPDATE cloud_scans SET collectors_total = ?, phase = 'collecting' WHERE id = ? AND status = 'running'").bind(stages.length, scanId).run()
+        return { connectionId: c.id, accountId: c.awsAccountId, roleArn: '', externalId: '', regions: [SANDBOX_REGION], profiles: c.profiles, stages, metrics: false, costs: false, recordChanges: (previous?.n ?? 0) > 0, sandbox: true }
+      }
       try {
-        await session(e, c.id, c.roleArn, c.externalId, scanId, budget)
+        await session(e, c.id, c.roleArn!, c.externalId, scanId, budget)
       } catch (err) {
         const code = err instanceof CloudError ? err.code : 'aws_error'
         await finish(d, scanId, 'failed', code)
@@ -462,7 +477,7 @@ export async function runScan(env: CloudEnv, scanId: string, step: StepRunner) {
       return {
         connectionId: c.id,
         accountId: c.awsAccountId,
-        roleArn: c.roleArn,
+        roleArn: c.roleArn!,
         externalId: c.externalId,
         regions,
         profiles: c.profiles,
@@ -476,7 +491,7 @@ export async function runScan(env: CloudEnv, scanId: string, step: StepRunner) {
   if (!plan) return
 
   let results: StageResult[] = []
-  if (step.fanOut) {
+  if (step.fanOut && !plan.sandbox) {
     const r = await step.fanOut(plan)
     if (!r) {
       await finish(db, scanId, 'cancelled', null)
@@ -729,9 +744,16 @@ async function collectStage({ env, budget }: StepMeasure, plan: Plan, scanId: st
     Number(env.CLOUD_CANCEL_POLL_MS) > 0 ? Number(env.CLOUD_CANCEL_POLL_MS) : CANCEL_POLL_MS,
   )
   try {
-    const s = await session(env, plan.connectionId, plan.roleArn, plan.externalId, scanId, budget)
     const callRegion = region !== 'global' ? region : collector.globalRegion === 'scan' && plan.regions[0] ? plan.regions[0] : HOME_REGION
-    const ctx = collectorContext(env, s, callRegion, budget)
+    let ctx
+    if (plan.sandbox) {
+      const state = await loadSandbox(db, plan.connectionId)
+      if (!state) throw new CloudError('not_found', 404)
+      ctx = sandboxContext(state, callRegion)
+    } else {
+      const s = await session(env, plan.connectionId, plan.roleArn, plan.externalId, scanId, budget)
+      ctx = collectorContext(env, s, callRegion, budget)
+    }
     const out = await withTimeout(collector.run(ctx), COLLECTOR_TIMEOUT_MS)
     if (budget.cancelled) throw Object.assign(new Error('cancelled'), { name: 'ScanCancelled' })
     // Every resource must carry this account's ID.

@@ -1,4 +1,4 @@
-import { Award, BookA, BookOpen, BriefcaseBusiness, CalendarDays, ClipboardCheck, CloudCog, FolderKanban, GraduationCap, LayoutDashboard, LayoutTemplate, Settings, Trophy, Workflow, type LucideIcon } from 'lucide-react'
+import { Award, BookA, BookOpen, BriefcaseBusiness, CalendarDays, ClipboardCheck, CloudCog, FlaskConical, FolderKanban, GraduationCap, LayoutDashboard, LayoutTemplate, Settings, Trophy, Workflow, type LucideIcon } from 'lucide-react'
 import { t } from '@/localization'
 
 export interface NavItem {
@@ -31,6 +31,7 @@ export const navGroups: { title?: string; items: NavItem[] }[] = [
     items: [
       { to: '/services', label: t.nav.services, icon: BookOpen },
       { to: '/paths', label: t.nav.paths, icon: GraduationCap },
+      { to: '/cloud/lab', label: t.cloud.nav.lab, icon: FlaskConical, badge: t.cloud.lab.badge },
       { to: '/daily', label: t.nav.daily, icon: CalendarDays },
       { to: '/challenges', label: t.nav.challenges, icon: Trophy },
       { to: '/exams', label: t.nav.exams, icon: ClipboardCheck },

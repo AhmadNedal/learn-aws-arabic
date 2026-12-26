@@ -62,6 +62,16 @@ export type CloudErrorCode =
   | 'aws_error'
   | 'ai_not_configured'
   | 'ai_failed'
+  | 'sandbox_not_supported'
+  | 'sandbox_not_found'
+  | 'sandbox_must_be_stopped'
+  | 'sandbox_must_be_running'
+  | 'sandbox_limit'
+  | 'sandbox_duplicate_name'
+  | 'sandbox_default_group'
+  | 'sandbox_in_use'
+  | 'sandbox_duplicate_rule'
+  | 'sandbox_already_encrypted'
 
 export class CloudError extends Error {
   code: CloudErrorCode

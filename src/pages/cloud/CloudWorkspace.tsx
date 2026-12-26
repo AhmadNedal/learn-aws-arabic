@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { NavLink, Outlet, useNavigate, useParams } from 'react-router'
+import { Link, NavLink, Outlet, useNavigate, useParams } from 'react-router'
 import { Loader2, Play, Square } from 'lucide-react'
 import { Button } from '@/components/common/Button'
 import { Badge, Ltr, ProgressBar, Spinner } from '@/components/common/ui'
@@ -96,14 +96,17 @@ export default function CloudWorkspace() {
     )
 
   const pct = scan && scan.collectorsTotal ? (scan.collectorsDone / scan.collectorsTotal) * 100 : 0
+  const lab = connection.kind === 'sandbox'
+  // The lab has no Cost Explorer data to show.
+  const tabs = lab ? TABS.filter((x) => x !== 'costs') : TABS
 
   return (
     <div>
       <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-2xl font-bold tracking-tight">{connection.label}</h1>
-            <Badge tone={connection.status === 'active' ? 'success' : 'danger'}>{c.connStatus[connection.status]}</Badge>
+            <h1 className="text-2xl font-bold tracking-tight">{lab ? c.lab.accountName : connection.label}</h1>
+            {lab ? <Badge tone="aws">{c.lab.badge}</Badge> : <Badge tone={connection.status === 'active' ? 'success' : 'danger'}>{c.connStatus[connection.status]}</Badge>}
           </div>
           <div className="mt-1 text-sm text-muted">
             {c.home.account}: <Ltr className="font-mono">{connection.awsAccountId}</Ltr> · <Ltr>{connection.regions.join(', ')}</Ltr>
@@ -122,6 +125,16 @@ export default function CloudWorkspace() {
         </div>
       </div>
 
+      {lab && (
+        <div className="mb-4">
+          <Notice tone="warning">
+            {c.lab.workspaceNote}{' '}
+            <Link to="/cloud/lab" className="font-medium underline">
+              {c.lab.backToLab}
+            </Link>
+          </Notice>
+        </div>
+      )}
       {connection.status === 'error' && connection.lastError && (
         <div className="mb-4">
           <ErrorNote text={(c.errors as Record<string, string>)[connection.lastError] ?? c.errors.generic} />
@@ -146,7 +159,7 @@ export default function CloudWorkspace() {
       )}
 
       <nav className="mb-6 flex gap-1 overflow-x-auto border-b border-line" aria-label={c.brand}>
-        {TABS.map((tab) => (
+        {tabs.map((tab) => (
           <NavLink
             key={tab}
             to={tab === 'overview' ? `/cloud/${id}` : `/cloud/${id}/${tab}`}

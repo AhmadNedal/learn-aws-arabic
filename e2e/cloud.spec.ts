@@ -82,3 +82,39 @@ test('connect an account, scan it and explore the results', async ({ page }) => 
 
   expect(errors).toEqual([])
 })
+
+test('practise in the lab: launch a server, close SSH, scan the simulated account', async ({ page }) => {
+  const errors: string[] = []
+  page.on('pageerror', (e) => errors.push(e.message))
+  await page.goto('/')
+  await signUp(page)
+  await page.goto('/cloud/lab')
+  await expect(page.getByRole('heading', { name: 'المختبر: حساب AWS وهمي' })).toBeVisible()
+  await expect(page.getByText(/كل ما هنا محاكاة/)).toBeVisible()
+  await expect(page.getByText('legacy-app', { exact: true })).toBeVisible()
+
+  await page.getByRole('button', { name: 'أنشئ خادماً' }).first().click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByPlaceholder('مثال: web-1').fill('web-1')
+  for (let i = 0; i < 2; i++) await dialog.getByRole('button', { name: 'التالي' }).click()
+  await dialog.getByRole('button', { name: /SSH \(22\) من كل الإنترنت/ }).click()
+  await dialog.getByRole('button', { name: /HTTP \(80\) من كل الإنترنت/ }).click()
+  await dialog.getByRole('button', { name: /SSH \(22\) من عنواني فقط/ }).click()
+  await dialog.getByRole('button', { name: 'التالي' }).click()
+  await dialog.getByRole('switch', { name: 'شفّر القرص' }).click()
+  for (let i = 0; i < 2; i++) await dialog.getByRole('button', { name: 'التالي' }).click()
+  await expect(dialog.getByText('إعدادات جيدة.')).toBeVisible()
+  await dialog.getByRole('button', { name: 'أنشئ الخادم' }).click()
+  await expect(dialog).toBeHidden()
+  await expect(page.getByText('يعمل').first()).toBeVisible({ timeout: 15_000 })
+
+  const mission = page.locator('.card', { hasText: 'شغّل سيرفر ويب آمن' })
+  await expect(mission.getByText('أنجزت المهمة')).toBeVisible()
+
+  await page.getByRole('button', { name: 'افحص الآن' }).click()
+  await expect(page.getByText(/آخر فحص: اكتمل/)).toBeVisible({ timeout: 60_000 })
+  await page.getByRole('link', { name: 'افتح النتائج' }).click()
+  await expect(page.getByText('هذا حساب وهمي من المختبر')).toBeVisible()
+  await expect(page.getByText(/SSH/).first()).toBeVisible()
+  expect(errors).toEqual([])
+})

@@ -46,6 +46,9 @@ const worst = (states: CheckState[]): CheckState => (states.includes('fail') ? '
 
 export async function verifyScan(db: D1Database, scan: ScanLike): Promise<ScanVerification | null> {
   if (scan.status === 'queued' || scan.status === 'running') return null
+  // Lab scans make no AWS requests, so the read-only and request checks have nothing to verify.
+  const kind = await db.prepare('SELECT kind FROM cloud_connections WHERE id = ?').bind(scan.connection_id).first<{ kind: string }>()
+  if (kind?.kind === 'sandbox') return null
   const stages = await db
     .prepare('SELECT region, collector, status, error_code FROM cloud_scan_stages WHERE scan_id = ?')
     .bind(scan.id)

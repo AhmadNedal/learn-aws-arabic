@@ -1,5 +1,5 @@
 import { Link, useNavigate } from 'react-router'
-import { Activity, CheckCircle2, CloudCog, Eye, Lightbulb, Plus, ShieldCheck } from 'lucide-react'
+import { Activity, CheckCircle2, CloudCog, Eye, FlaskConical, Lightbulb, Plus, ShieldCheck } from 'lucide-react'
 import { Button } from '@/components/common/Button'
 import { Badge, EmptyState, Ltr, PageHeader, Spinner } from '@/components/common/ui'
 import { ErrorNote, Notice } from '@/components/cloud/common'
@@ -39,6 +39,13 @@ export default function CloudHome() {
         </Notice>
         {data && !data.status.platformConfigured && <Notice tone="warning">{c.status.platformMissing}</Notice>}
         {data && data.status.platformConfigured && !data.status.scansAvailable && <Notice tone="warning">{c.status.scansMissing}</Notice>}
+        <Link to="/cloud/lab" className="card flex items-center gap-3 border-aws/30 p-4 transition-colors hover:border-aws/60">
+          <FlaskConical className="size-5 shrink-0 text-aws" />
+          <span className="min-w-0">
+            <span className="block font-semibold">{c.links.lab}</span>
+            <span className="block text-sm text-muted">{c.lab.subtitle}</span>
+          </span>
+        </Link>
         <div className="flex flex-wrap gap-4 text-sm">
           <Link to="/cloud/examples" className="inline-flex items-center gap-1.5 text-accent hover:underline">
             <Lightbulb className="size-4" />
@@ -87,12 +94,13 @@ export default function CloudHome() {
       {data && data.connections.length > 0 && (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {data.connections.map((conn) => {
-            const href = conn.status === 'pending' ? `/cloud/connect?id=${conn.id}` : `/cloud/${conn.id}`
+            const lab = conn.kind === 'sandbox'
+            const href = lab ? '/cloud/lab' : conn.status === 'pending' ? `/cloud/connect?id=${conn.id}` : `/cloud/${conn.id}`
             return (
               <Link key={conn.id} to={href} className="card flex flex-col gap-3 p-5 transition-colors hover:border-aws/40">
                 <div className="flex items-center justify-between gap-2">
-                  <div className="truncate font-semibold">{conn.label}</div>
-                  <Badge tone={conn.status === 'active' ? 'success' : conn.status === 'error' ? 'danger' : 'warning'}>{c.connStatus[conn.status]}</Badge>
+                  <div className="truncate font-semibold">{lab ? c.lab.accountName : conn.label}</div>
+                  {lab ? <Badge tone="aws">{c.lab.badge}</Badge> : <Badge tone={conn.status === 'active' ? 'success' : conn.status === 'error' ? 'danger' : 'warning'}>{c.connStatus[conn.status]}</Badge>}
                 </div>
                 <div className="text-sm text-muted">
                   {c.home.account}: {conn.awsAccountId ? <Ltr className="font-mono">{conn.awsAccountId}</Ltr> : '—'}

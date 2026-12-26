@@ -14,7 +14,8 @@
 
 ## Results of the last run (2026-12-24, after the pre-pilot hardening)
 
-- Vitest: 14 files, 137 tests, all passed (including the Workflow fan-out tests in `pilot`).
+- Vitest: 15 files, 142 tests, all passed (including the Workflow fan-out tests in `pilot` and the lab tests in `sandbox`).
+- Playwright (local workerd stack): 3 tests, all passed, including the lab flow (launch, mission, scan, findings).
 - Playwright (Chromium, local stack): 2 tests, both passed; no uncaught errors in the wrangler log.
 - `tsc -b`: clean.
 - Lint: exit 0, 43 warnings (all in pre-existing files; no new warnings).

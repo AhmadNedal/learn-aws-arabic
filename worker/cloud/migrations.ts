@@ -301,6 +301,20 @@ export const MIGRATIONS: Migration[] = [
       'CREATE INDEX IF NOT EXISTS cloud_feedback_created ON cloud_feedback (created_at)',
     ],
   },
+  {
+    version: 9,
+    name: 'lab_sandbox',
+    // A lab account is a connection of kind 'sandbox' whose resources are simulated from the JSON state below.
+    statements: [
+      "ALTER TABLE cloud_connections ADD COLUMN kind TEXT NOT NULL DEFAULT 'aws'",
+      `CREATE TABLE IF NOT EXISTS cloud_sandboxes (
+        connection_id TEXT PRIMARY KEY REFERENCES cloud_connections(id) ON DELETE CASCADE,
+        state TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+      )`,
+      "CREATE UNIQUE INDEX IF NOT EXISTS cloud_connections_one_sandbox ON cloud_connections (user_id) WHERE kind = 'sandbox'",
+    ],
+  },
 ]
 
 /** Applies pending migrations in order and records them in schema_migrations. */

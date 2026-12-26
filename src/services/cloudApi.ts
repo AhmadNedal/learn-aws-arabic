@@ -6,10 +6,24 @@ import type { CostAnomaly, CostSummary, DailyTotal } from '@/cloud/analytics'
 import type { DrAssessment, WaAssessment } from '@/cloud/assessment'
 import type { CategoryScore, SavingsSummary } from '@/cloud/engine'
 import type { Category, CloudResource, CollectionStatus, Evidence, PermissionProfile, SavingsEstimate, Severity } from '@/cloud/model'
+import type { MissionStep, SandboxActionInput, SimState } from '@/cloud/sandbox'
 import { ApiError } from './accountService'
+
+export interface SandboxView {
+  connectionId: string
+  state: SimState
+  cost: { totalUsd: number; instancesUsd: number; volumesUsd: number; perHourUsd: number; perMonthUsd: number; simulatedHours: number }
+  /** Server clock when the view was built, so the cost meter can tick in the browser without drifting. */
+  now: number
+  missions: {
+    webServer: { done: boolean; steps: MissionStep[]; instanceId: string | null }
+    cleanup: { done: boolean; steps: MissionStep[]; failing: number | null; lastScanAt: number | null }
+  }
+}
 
 export interface CloudConnectionView {
   id: string
+  kind: 'aws' | 'sandbox'
   label: string
   awsAccountId: string | null
   roleArn: string | null
@@ -217,6 +231,8 @@ export const cloudApi = {
   sendFeedback: (input: { category: FeedbackCategory; rating?: number | null; message: string; page?: string; connectionId?: string; contactOk: boolean }) =>
     call<{ id: string }>('/api/cloud/feedback', { method: 'POST', body: JSON.stringify(input) }),
   permissions: () => call<PermissionsView>('/api/cloud/permissions'),
+  sandbox: () => call<SandboxView>('/api/cloud/sandbox'),
+  sandboxAction: (action: SandboxActionInput) => call<SandboxView>('/api/cloud/sandbox/actions', { method: 'POST', body: JSON.stringify(action) }),
   cancelScan: (scanId: string) => call<{ ok: boolean }>(`/api/cloud/scans/${encodeURIComponent(scanId)}/cancel`, { method: 'POST', body: '{}' }),
   overview: (id: string) =>
     call<{

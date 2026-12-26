@@ -31,6 +31,8 @@ export type ConnectionStatus = (typeof CONNECTION_STATUSES)[number]
 
 export interface CloudConnection {
   id: string
+  /** 'sandbox' is the simulated lab account; its resources never come from AWS. */
+  kind: 'aws' | 'sandbox'
   label: string
   awsAccountId: string | null
   roleArn: string | null

@@ -20,6 +20,8 @@ import { actionsFor, DATA_DENY_ACTIONS, PROFILE_DESCRIPTIONS, ROLE_NAME, SENSITI
 import { cancelScan, getScanForUser, listScans, publicScan, scanAccounting, scanStages, scanSteps, startScan, type ExecutionContextLike } from './scan.ts'
 import { isOperator, platformMetrics, verifyScan } from './monitoring.ts'
 import { loadCostMeta, loadCosts } from './telemetry.ts'
+import { sandboxAction, sandboxView } from './sandbox.ts'
+import { SandboxAction } from '../../src/cloud/sandbox.ts'
 
 async function body<T>(request: Request, schema: z.ZodType<T>): Promise<T> {
   let raw: unknown
@@ -113,6 +115,17 @@ async function route(path: string, request: Request, env: CloudEnv, user: User, 
   }
 
   // What each permission profile lets Sahaba call, straight from the collectors that generate the role template.
+  // The lab: a simulated account per user. Actions change only that user's JSON state; nothing reaches AWS.
+  if (parts[0] === 'sandbox') {
+    if (parts.length === 1 && m === 'GET') return json(await sandboxView(db, user.id))
+    if (parts.length === 2 && parts[1] === 'actions' && m === 'POST') {
+      await limit(env, `cloud-sandbox:${user.id}`, 300, 3600)
+      const input = await body(request, SandboxAction)
+      return json(await sandboxAction(db, user.id, input))
+    }
+    throw new CloudError('not_found', 404)
+  }
+
   if (parts[0] === 'permissions' && parts.length === 1 && m === 'GET') {
     const profiles = (Object.keys(PROFILE_DESCRIPTIONS) as PermissionProfile[]).map((profile) => {
       const services = new Map<string, string[]>()
@@ -170,6 +183,7 @@ async function route(path: string, request: Request, env: CloudEnv, user: User, 
 
   if (sub === 'template' && m === 'GET') {
     const c = await getConnection(db, user.id, id)
+    if (c.kind === 'sandbox') throw new CloudError('sandbox_not_supported', 400)
     const tpl = templateFor(env, c)
     return new Response(JSON.stringify(tpl, null, 2), {
       headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'content-disposition': `attachment; filename="sahaba-readonly-role-v${TEMPLATE_VERSION}.json"` },
@@ -190,7 +204,7 @@ async function route(path: string, request: Request, env: CloudEnv, user: User, 
       const owned = await getConnection(db, user.id, id)
       await limit(env, `cloud-scan-conn:${id}`, 6, 3600)
       // One AWS account may back several connections; its scans share one allowance.
-      if (owned.awsAccountId) await limit(env, `cloud-scan-acct:${owned.awsAccountId}`, 10, 3600)
+      if (owned.awsAccountId && owned.kind !== 'sandbox') await limit(env, `cloud-scan-acct:${owned.awsAccountId}`, 10, 3600)
       const scanId = await startScan(env, exec, user.id, id)
       return json({ scanId }, 202)
     }
