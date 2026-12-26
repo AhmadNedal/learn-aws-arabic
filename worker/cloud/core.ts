@@ -72,6 +72,10 @@ export type CloudErrorCode =
   | 'sandbox_in_use'
   | 'sandbox_duplicate_rule'
   | 'sandbox_already_encrypted'
+  | 'sandbox_blocked_by_bpa'
+  | 'sandbox_same_bucket'
+  | 'sandbox_deletion_protected'
+  | 'sandbox_busy'
 
 export class CloudError extends Error {
   code: CloudErrorCode

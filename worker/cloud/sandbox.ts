@@ -21,11 +21,29 @@ import {
   GetEbsEncryptionByDefaultCommand,
   type IpPermission,
 } from '@aws-sdk/client-ec2'
+import { GetAccessKeyLastUsedCommand, GetAccountAuthorizationDetailsCommand, GetAccountPasswordPolicyCommand, GetAccountSummaryCommand, IAMClient, ListAccessKeysCommand } from '@aws-sdk/client-iam'
+import { DescribeDBClustersCommand, DescribeDBInstancesCommand, RDSClient } from '@aws-sdk/client-rds'
+import {
+  GetBucketEncryptionCommand,
+  GetBucketLifecycleConfigurationCommand,
+  GetBucketLocationCommand,
+  GetBucketLoggingCommand,
+  GetBucketPolicyCommand,
+  GetBucketPolicyStatusCommand,
+  GetBucketReplicationCommand,
+  GetBucketTaggingCommand,
+  GetBucketVersioningCommand,
+  GetPublicAccessBlockCommand,
+  ListBucketsCommand,
+  S3Client,
+} from '@aws-sdk/client-s3'
+import { GetPublicAccessBlockCommand as GetAccountPublicAccessBlockCommand, S3ControlClient } from '@aws-sdk/client-s3-control'
 import type { PermissionProfile } from '../../src/cloud/model.ts'
 import {
   applyAction,
   archOf,
   costSummary,
+  privateDbMission,
   SANDBOX_ACCOUNT_ID,
   SANDBOX_PROFILES,
   SANDBOX_REGION,
@@ -33,8 +51,10 @@ import {
   SandboxError,
   seedState,
   settle,
+  simDate,
   type SimRule,
   type SimState,
+  upgradeState,
   webServerMission,
 } from '../../src/cloud/sandbox.ts'
 import type { D1Database } from '../db.ts'
@@ -47,7 +67,8 @@ export async function loadSandbox(db: D1Database, connectionId: string, now = Da
   const r = await db.prepare('SELECT state FROM cloud_sandboxes WHERE connection_id = ?').bind(connectionId).first<{ state: string }>()
   if (!r) return null
   const s = JSON.parse(r.state) as SimState
-  if (settle(s, now)) await saveSandbox(db, connectionId, s)
+  const upgraded = upgradeState(s, now)
+  if (settle(s, now) || upgraded) await saveSandbox(db, connectionId, s)
   return s
 }
 
@@ -100,7 +121,7 @@ export async function sandboxView(db: D1Database, userId: string) {
   const c = await ensureSandbox(db, userId)
   const s = (await loadSandbox(db, c.id))!
   const now = Date.now()
-  return { connectionId: c.id, state: s, cost: costSummary(s, now), now, missions: { webServer: webServerMission(s), cleanup: await cleanupMission(db, c.id, s) } }
+  return { connectionId: c.id, state: s, cost: costSummary(s, now), now, missions: { webServer: webServerMission(s), privateDb: privateDbMission(s), cleanup: await cleanupMission(db, c.id, s) } }
 }
 
 export async function sandboxAction(db: D1Database, userId: string, action: SandboxActionInput) {
@@ -132,10 +153,24 @@ function permissions(rules: SimRule[], groupId: string): IpPermission[] {
   })
 }
 
+type Handlers = Map<unknown, (input: Record<string, unknown>) => unknown>
+const awsError = (name: string) => Object.assign(new Error(name), { name })
+
+/** A client whose send() answers the given commands from the lab state and refuses everything else. */
+function fakeClient(handlers: Handlers) {
+  return {
+    async send(cmd: { constructor: unknown; input?: unknown }) {
+      const h = handlers.get(cmd.constructor)
+      if (!h) throw awsError('UnsupportedOperation')
+      return structuredClone(h((cmd.input ?? {}) as Record<string, unknown>))
+    },
+  }
+}
+
 /** Answers the EC2 Describe calls of the network and compute collectors from the lab state. */
 function simulatedEc2(s: SimState, region: string) {
   const az0 = s.subnets[0]?.az ?? `${region}a`
-  const handlers = new Map<unknown, () => unknown>([
+  const handlers: Handlers = new Map<unknown, (input: Record<string, unknown>) => unknown>([
     [DescribeFlowLogsCommand, () => ({ FlowLogs: s.flowLogs ? [{ FlowLogId: `fl-${s.vpc.id.slice(4)}`, ResourceId: s.vpc.id, FlowLogStatus: 'ACTIVE', TrafficType: 'ALL', LogDestinationType: 'cloud-watch-logs' }] : [] })],
     [DescribeVpcsCommand, () => ({ Vpcs: [{ VpcId: s.vpc.id, CidrBlock: s.vpc.cidr, IsDefault: true, State: 'available', Tags: [] }] })],
     [
@@ -232,24 +267,210 @@ function simulatedEc2(s: SimState, region: string) {
     [DescribeSnapshotsCommand, () => ({ Snapshots: [] })],
     [GetEbsEncryptionByDefaultCommand, () => ({ EbsEncryptionByDefault: s.ebsDefaultEncryption })],
   ])
-  return {
-    async send(cmd: { constructor: unknown }) {
-      const h = handlers.get(cmd.constructor)
-      if (!h) throw Object.assign(new Error('Not available in the lab'), { name: 'UnsupportedOperation' })
-      return structuredClone(h())
-    },
+  return fakeClient(handlers)
+}
+
+
+const PUBLIC_READ_POLICY = (bucket: string) =>
+  JSON.stringify({ Version: '2012-10-17', Statement: [{ Sid: 'PublicRead', Effect: 'Allow', Principal: '*', Action: 's3:GetObject', Resource: `arn:aws:s3:::${bucket}/*` }] })
+const ALL_BLOCKED = { BlockPublicAcls: true, IgnorePublicAcls: true, BlockPublicPolicy: true, RestrictPublicBuckets: true }
+
+/** S3 bucket configuration calls, answered like AWS: settings that do not exist are errors with AWS error names. */
+function simulatedS3(s: SimState, now: number) {
+  const bucket = (input: Record<string, unknown>) => {
+    const b = (s.buckets ?? []).find((x) => x.name === input.Bucket)
+    if (!b) throw awsError('NoSuchBucket')
+    return b
   }
+  const handlers: Handlers = new Map<unknown, (input: Record<string, unknown>) => unknown>([
+    [ListBucketsCommand, () => ({ Buckets: (s.buckets ?? []).map((b) => ({ Name: b.name, CreationDate: simDate(b.createdAt, now) })) })],
+    [GetBucketLocationCommand, (i) => (bucket(i), { LocationConstraint: undefined })],
+    [GetBucketEncryptionCommand, (i) => ({ ServerSideEncryptionConfiguration: { Rules: [{ ApplyServerSideEncryptionByDefault: { SSEAlgorithm: bucket(i).encryption } }] } })],
+    [
+      GetPublicAccessBlockCommand,
+      (i) => {
+        if (!bucket(i).blockPublic) throw awsError('NoSuchPublicAccessBlockConfiguration')
+        return { PublicAccessBlockConfiguration: ALL_BLOCKED }
+      },
+    ],
+    [
+      GetBucketPolicyStatusCommand,
+      (i) => {
+        if (!bucket(i).publicRead) throw awsError('NoSuchBucketPolicy')
+        return { PolicyStatus: { IsPublic: true } }
+      },
+    ],
+    [
+      GetBucketPolicyCommand,
+      (i) => {
+        const b = bucket(i)
+        if (!b.publicRead) throw awsError('NoSuchBucketPolicy')
+        return { Policy: PUBLIC_READ_POLICY(b.name) }
+      },
+    ],
+    [
+      GetBucketVersioningCommand,
+      (i) => {
+        const v = bucket(i).versioning
+        return v === 'Disabled' ? {} : { Status: v }
+      },
+    ],
+    [
+      GetBucketLoggingCommand,
+      (i) => {
+        const b = bucket(i)
+        return b.logTarget ? { LoggingEnabled: { TargetBucket: b.logTarget, TargetPrefix: `${b.name}/` } } : {}
+      },
+    ],
+    [
+      GetBucketLifecycleConfigurationCommand,
+      (i) => {
+        if (!bucket(i).lifecycle) throw awsError('NoSuchLifecycleConfiguration')
+        return { Rules: [{ ID: 'archive-old-objects', Status: 'Enabled', Filter: { Prefix: '' }, Transitions: [{ Days: 90, StorageClass: 'GLACIER_IR' }] }] }
+      },
+    ],
+    [
+      GetBucketReplicationCommand,
+      (i) => {
+        bucket(i)
+        throw awsError('ReplicationConfigurationNotFoundError')
+      },
+    ],
+    [
+      GetBucketTaggingCommand,
+      (i) => {
+        bucket(i)
+        throw awsError('NoSuchTagSet')
+      },
+    ],
+  ])
+  return fakeClient(handlers)
+}
+
+function simulatedS3Control(s: SimState) {
+  return fakeClient(
+    new Map<unknown, () => unknown>([
+      [
+        GetAccountPublicAccessBlockCommand,
+        () => {
+          if (!s.s3AccountBlock) throw awsError('NoSuchPublicAccessBlockConfiguration')
+          return { PublicAccessBlockConfiguration: ALL_BLOCKED }
+        },
+      ],
+    ]),
+  )
+}
+
+const ENGINE_VERSION = { mysql: '8.0.39', postgres: '16.4' } as const
+
+function simulatedRds(s: SimState, region: string, now: number) {
+  return fakeClient(
+    new Map<unknown, () => unknown>([
+      [
+        DescribeDBInstancesCommand,
+        () => ({
+          DBInstances: (s.databases ?? []).map((d) => ({
+            DBInstanceIdentifier: d.id,
+            DBInstanceArn: `arn:aws:rds:${region}:${s.accountId}:db:${d.id}`,
+            Engine: d.engine,
+            EngineVersion: ENGINE_VERSION[d.engine],
+            DBInstanceClass: d.cls,
+            DBInstanceStatus: d.state,
+            MultiAZ: d.multiAz,
+            StorageType: 'gp2',
+            AllocatedStorage: d.storageGiB,
+            StorageEncrypted: d.encrypted,
+            PubliclyAccessible: d.public,
+            BackupRetentionPeriod: d.backupDays,
+            DeletionProtection: d.deletionProtection,
+            AutoMinorVersionUpgrade: true,
+            PerformanceInsightsEnabled: false,
+            IAMDatabaseAuthenticationEnabled: false,
+            AvailabilityZone: s.subnets[0]?.az,
+            DBSubnetGroup: { VpcId: s.vpc.id, Subnets: s.subnets.map((x) => ({ SubnetIdentifier: x.id })) },
+            VpcSecurityGroups: d.sgIds.map((id) => ({ VpcSecurityGroupId: id, Status: 'active' })),
+            InstanceCreateTime: simDate(d.createdAt, now),
+            TagList: [],
+          })),
+        }),
+      ],
+      [DescribeDBClustersCommand, () => ({ DBClusters: [] })],
+    ]),
+  )
+}
+
+const ADMIN_POLICY = 'arn:aws:iam::aws:policy/AdministratorAccess'
+const READ_ONLY_POLICY = 'arn:aws:iam::aws:policy/ReadOnlyAccess'
+
+function simulatedIam(s: SimState, now: number) {
+  const iam = s.iam!
+  const user = (input: Record<string, unknown>) => {
+    const u = iam.users.find((x) => x.name === input.UserName)
+    if (!u) throw awsError('NoSuchEntity')
+    return u
+  }
+  return fakeClient(
+    new Map<unknown, (input: Record<string, unknown>) => unknown>([
+      [
+        GetAccountSummaryCommand,
+        () => ({ SummaryMap: { AccountMFAEnabled: iam.rootMfa ? 1 : 0, AccountAccessKeysPresent: iam.rootAccessKeys ? 1 : 0, Users: iam.users.length, Roles: 0, Policies: 0, MFADevicesInUse: iam.rootMfa ? 1 : 0 } }),
+      ],
+      [
+        GetAccountPasswordPolicyCommand,
+        () => {
+          if (iam.passwordPolicy === 'none') throw awsError('NoSuchEntity')
+          const strong = iam.passwordPolicy === 'strong'
+          return { PasswordPolicy: { MinimumPasswordLength: strong ? 14 : 8, RequireSymbols: strong, RequireNumbers: strong, RequireUppercaseCharacters: strong, MaxPasswordAge: strong ? 90 : undefined, PasswordReusePrevention: strong ? 24 : undefined } }
+        },
+      ],
+      [
+        GetAccountAuthorizationDetailsCommand,
+        () => ({
+          UserDetailList: iam.users.map((u) => ({
+            UserName: u.name,
+            Arn: `arn:aws:iam::${s.accountId}:user/${u.name}`,
+            CreateDate: simDate(u.createdAt, now),
+            AttachedManagedPolicies: [{ PolicyArn: u.admin ? ADMIN_POLICY : READ_ONLY_POLICY, PolicyName: u.admin ? 'AdministratorAccess' : 'ReadOnlyAccess' }],
+            GroupList: [],
+            UserPolicyList: [],
+            Tags: [],
+          })),
+          GroupDetailList: [],
+          RoleDetailList: [],
+          Policies: [],
+          IsTruncated: false,
+        }),
+      ],
+      [ListAccessKeysCommand, (i) => ({ AccessKeyMetadata: user(i).keys.map((k) => ({ AccessKeyId: k.id, UserName: i.UserName, Status: k.active ? 'Active' : 'Inactive', CreateDate: simDate(k.createdAt, now) })) })],
+      [
+        GetAccessKeyLastUsedCommand,
+        (i) => {
+          const k = iam.users.flatMap((u) => u.keys).find((x) => x.id === i.AccessKeyId)
+          if (!k) throw awsError('NoSuchEntity')
+          return { AccessKeyLastUsed: k.lastUsedAt === null ? { ServiceName: 'N/A', Region: 'N/A' } : { LastUsedDate: simDate(k.lastUsedAt, now), ServiceName: 's3', Region: 'us-east-1' } }
+        },
+      ],
+    ]),
+  )
 }
 
 /** A collector context backed by the lab state instead of AWS credentials. Only the EC2 client exists. */
-export function sandboxContext(s: SimState, region: string): CollectorContext {
-  const ec2 = simulatedEc2(s, region)
+export function sandboxContext(s: SimState, region: string, now = Date.now()): CollectorContext {
+  upgradeState(s, now)
+  const clients = new Map<unknown, unknown>([
+    [EC2Client, simulatedEc2(s, region)],
+    [S3Client, simulatedS3(s, now)],
+    [S3ControlClient, simulatedS3Control(s)],
+    [RDSClient, simulatedRds(s, region, now)],
+    [IAMClient, simulatedIam(s, now)],
+  ])
   return {
     accountId: s.accountId,
     region,
     client<C>(ctor: unknown): C {
-      if (ctor !== EC2Client) throw Object.assign(new Error('Not available in the lab'), { name: 'UnsupportedOperation' })
-      return ec2 as C
+      const c = clients.get(ctor)
+      if (!c) throw awsError('UnsupportedOperation')
+      return c as C
     },
   }
 }

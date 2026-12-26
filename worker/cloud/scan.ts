@@ -452,7 +452,7 @@ export async function runScan(env: CloudEnv, scanId: string, step: StepRunner) {
       }
       await d.prepare("UPDATE cloud_scans SET status = 'running', phase = 'planning', started_at = COALESCE(started_at, ?) WHERE id = ? AND status IN ('queued', 'running')").bind(Date.now(), scanId).run()
       if (sandbox) {
-        const stages = SANDBOX_COLLECTORS.map((collector) => ({ region: SANDBOX_REGION, collector }))
+        const stages = SANDBOX_COLLECTORS.map((collector) => ({ region: collectorById(collector)?.scope === 'global' ? 'global' : SANDBOX_REGION, collector }))
         const previous = await d.prepare("SELECT COUNT(*) AS n FROM cloud_scans WHERE connection_id = ? AND id != ? AND status IN ('succeeded', 'partial')").bind(c.id, scanId).first<{ n: number }>()
         await d.prepare("UPDATE cloud_scans SET collectors_total = ?, phase = 'collecting' WHERE id = ? AND status = 'running'").bind(stages.length, scanId).run()
         return { connectionId: c.id, accountId: c.awsAccountId, roleArn: '', externalId: '', regions: [SANDBOX_REGION], profiles: c.profiles, stages, metrics: false, costs: false, recordChanges: (previous?.n ?? 0) > 0, sandbox: true }

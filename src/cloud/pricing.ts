@@ -155,6 +155,13 @@ export const EBS = {
   snapshot: 0.05,
 }
 
+/** S3 Standard storage, first 50 TB, USD per GB-month. */
+export const S3_STANDARD_GB_MONTH = 0.023
+/** RDS General Purpose (gp2) storage, single-AZ, USD per GB-month. Multi-AZ doubles it. */
+export const RDS_GP2_GB_MONTH = 0.115
+/** Public IPv4 address, USD per hour. */
+export const PUBLIC_IPV4_HOURLY = 0.005
+
 export const FLAT_MONTHLY = {
   /** Public IPv4 address, in use or idle, USD 0.005 per hour. */
   publicIpv4: 0.005 * HOURS_PER_MONTH,

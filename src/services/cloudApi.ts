@@ -6,17 +6,18 @@ import type { CostAnomaly, CostSummary, DailyTotal } from '@/cloud/analytics'
 import type { DrAssessment, WaAssessment } from '@/cloud/assessment'
 import type { CategoryScore, SavingsSummary } from '@/cloud/engine'
 import type { Category, CloudResource, CollectionStatus, Evidence, PermissionProfile, SavingsEstimate, Severity } from '@/cloud/model'
-import type { MissionStep, SandboxActionInput, SimState } from '@/cloud/sandbox'
+import type { costSummary, MissionStep, SandboxActionInput, SimState } from '@/cloud/sandbox'
 import { ApiError } from './accountService'
 
 export interface SandboxView {
   connectionId: string
   state: SimState
-  cost: { totalUsd: number; instancesUsd: number; volumesUsd: number; perHourUsd: number; perMonthUsd: number; simulatedHours: number }
+  cost: ReturnType<typeof costSummary>
   /** Server clock when the view was built, so the cost meter can tick in the browser without drifting. */
   now: number
   missions: {
     webServer: { done: boolean; steps: MissionStep[]; instanceId: string | null }
+    privateDb: { done: boolean; steps: MissionStep[]; dbId: string | null }
     cleanup: { done: boolean; steps: MissionStep[]; failing: number | null; lastScanAt: number | null }
   }
 }

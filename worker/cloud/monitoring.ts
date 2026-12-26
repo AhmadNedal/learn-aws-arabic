@@ -123,23 +123,26 @@ function percentile(sorted: number[], p: number) {
   return sorted[Math.min(sorted.length - 1, Math.floor((sorted.length - 1) * p))]
 }
 
+/** Lab scans read a simulated account; they are kept out of the pilot metrics. */
+const REAL_SCANS = "connection_id NOT IN (SELECT id FROM cloud_connections WHERE kind = 'sandbox')"
+
 export async function platformMetrics(db: D1Database, days: number, now = Date.now()) {
   const since = now - days * 864e5
   const [byStatus, durations, averages, scanErrors, stageStatus, stageProblems, requests, connections, daily, costCalls, users] = await db.batch([
-    db.prepare('SELECT status, COUNT(*) AS n FROM cloud_scans WHERE created_at >= ? GROUP BY status').bind(since),
+    db.prepare(`SELECT status, COUNT(*) AS n FROM cloud_scans WHERE created_at >= ? AND ${REAL_SCANS} GROUP BY status`).bind(since),
     db
-      .prepare("SELECT finished_at - started_at AS ms FROM cloud_scans WHERE created_at >= ? AND status IN ('succeeded', 'partial') AND started_at IS NOT NULL AND finished_at IS NOT NULL ORDER BY ms LIMIT 5000")
+      .prepare(`SELECT finished_at - started_at AS ms FROM cloud_scans WHERE created_at >= ? AND ${REAL_SCANS} AND status IN ('succeeded', 'partial') AND started_at IS NOT NULL AND finished_at IS NOT NULL ORDER BY ms LIMIT 5000`)
       .bind(since),
     db
-      .prepare("SELECT AVG(resource_count) AS resources, AVG(finding_count) AS findings, AVG(collectors_total) AS stages FROM cloud_scans WHERE created_at >= ? AND status IN ('succeeded', 'partial')")
+      .prepare(`SELECT AVG(resource_count) AS resources, AVG(finding_count) AS findings, AVG(collectors_total) AS stages FROM cloud_scans WHERE created_at >= ? AND ${REAL_SCANS} AND status IN ('succeeded', 'partial')`)
       .bind(since),
-    db.prepare("SELECT COALESCE(error, 'unknown') AS code, COUNT(*) AS n FROM cloud_scans WHERE created_at >= ? AND status = 'failed' GROUP BY code ORDER BY n DESC LIMIT 10").bind(since),
-    db.prepare('SELECT st.status AS status, COUNT(*) AS n FROM cloud_scan_stages st JOIN cloud_scans s ON s.id = st.scan_id WHERE s.created_at >= ? GROUP BY st.status').bind(since),
+    db.prepare(`SELECT COALESCE(error, 'unknown') AS code, COUNT(*) AS n FROM cloud_scans WHERE created_at >= ? AND ${REAL_SCANS} AND status = 'failed' GROUP BY code ORDER BY n DESC LIMIT 10`).bind(since),
+    db.prepare(`SELECT st.status AS status, COUNT(*) AS n FROM cloud_scan_stages st JOIN cloud_scans s ON s.id = st.scan_id WHERE s.created_at >= ? AND s.${REAL_SCANS} GROUP BY st.status`).bind(since),
     db
       .prepare(
         `SELECT st.collector AS collector, st.status AS status, COALESCE(st.error_code, '') AS code, COALESCE(st.error_operation, '') AS operation, COUNT(*) AS n
          FROM cloud_scan_stages st JOIN cloud_scans s ON s.id = st.scan_id
-         WHERE s.created_at >= ? AND st.status NOT IN ('succeeded', 'skipped')
+         WHERE s.created_at >= ? AND s.${REAL_SCANS} AND st.status NOT IN ('succeeded', 'skipped')
          GROUP BY st.collector, st.status, code, operation ORDER BY n DESC LIMIT 15`,
       )
       .bind(since),
@@ -148,23 +151,23 @@ export async function platformMetrics(db: D1Database, days: number, now = Date.n
         `SELECT SUM(m.total_http_attempts) AS http, SUM(m.total_sts_attempts) AS sts, SUM(m.retries) AS retries, SUM(m.throttled) AS throttled, SUM(m.server_errors) AS server_errors,
            SUM(m.client_errors) AS client_errors, SUM(m.network_errors) AS network_errors, SUM(m.rows_read) AS rows_read, SUM(m.rows_written) AS rows_written, SUM(m.d1_queries) AS d1_queries,
            MAX(m.duration_ms) AS max_step_ms, MAX(m.total_http_attempts) AS max_step_http, COUNT(*) AS steps
-         FROM cloud_step_metrics m JOIN cloud_scans s ON s.id = m.scan_id WHERE s.created_at >= ?`,
+         FROM cloud_step_metrics m JOIN cloud_scans s ON s.id = m.scan_id WHERE s.created_at >= ? AND s.${REAL_SCANS}`,
       )
       .bind(since),
-    db.prepare('SELECT status, COUNT(*) AS n FROM cloud_connections GROUP BY status'),
+    db.prepare("SELECT status, COUNT(*) AS n FROM cloud_connections WHERE kind != 'sandbox' GROUP BY status"),
     db
       .prepare(
-        "SELECT strftime('%Y-%m-%d', created_at / 1000, 'unixepoch') AS day, SUM(CASE WHEN status = 'succeeded' THEN 1 ELSE 0 END) AS succeeded, SUM(CASE WHEN status = 'partial' THEN 1 ELSE 0 END) AS partial, SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed, COUNT(*) AS total FROM cloud_scans WHERE created_at >= ? GROUP BY day ORDER BY day",
+        `SELECT strftime('%Y-%m-%d', created_at / 1000, 'unixepoch') AS day, SUM(CASE WHEN status = 'succeeded' THEN 1 ELSE 0 END) AS succeeded, SUM(CASE WHEN status = 'partial' THEN 1 ELSE 0 END) AS partial, SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed, COUNT(*) AS total FROM cloud_scans WHERE created_at >= ? AND ${REAL_SCANS} GROUP BY day ORDER BY day`,
       )
       .bind(since),
     // Cost Explorer is the only paid AWS API Sahaba calls (billed to the customer's account per request).
     db
       .prepare(
         `SELECT SUM(COALESCE(json_extract(m.operation_counts, '$."CostExplorer.GetCostAndUsage"'), 0) + COALESCE(json_extract(m.operation_counts, '$."CostExplorer.GetCostForecast"'), 0)) AS n
-         FROM cloud_step_metrics m JOIN cloud_scans s ON s.id = m.scan_id WHERE s.created_at >= ?`,
+         FROM cloud_step_metrics m JOIN cloud_scans s ON s.id = m.scan_id WHERE s.created_at >= ? AND s.${REAL_SCANS}`,
       )
       .bind(since),
-    db.prepare('SELECT COUNT(DISTINCT user_id) AS n FROM cloud_connections'),
+    db.prepare("SELECT COUNT(DISTINCT user_id) AS n FROM cloud_connections WHERE kind != 'sandbox'"),
   ])
   const counts = Object.fromEntries((byStatus.results as { status: string; n: number }[]).map((r) => [r.status, r.n]))
   const finished = (counts.succeeded ?? 0) + (counts.partial ?? 0) + (counts.failed ?? 0)

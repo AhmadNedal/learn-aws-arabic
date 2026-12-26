@@ -2,7 +2,7 @@ import { EC2Client } from '@aws-sdk/client-ec2'
 import { STSClient } from '@aws-sdk/client-sts'
 import { mockClient } from 'aws-sdk-client-mock'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { applyAction, costSummary, LIMITS, SandboxAction, SandboxError, seedState, settle, TRANSITION_MS, webServerMission, type SandboxActionInput, type SimState } from '../../src/cloud/sandbox.ts'
+import { applyAction, costSummary, LIMITS, privateDbMission, SandboxAction, SandboxError, seedState, settle, TRANSITION_MS, upgradeState, webServerMission, type SandboxActionInput, type SimState } from '../../src/cloud/sandbox.ts'
 import { call, testEnv, USER_A, USER_B } from '../helpers/env.ts'
 import type { CloudEnv } from '../../worker/cloud/core.ts'
 
@@ -58,7 +58,8 @@ describe('lab state', () => {
     // One real minute is one simulated hour.
     const atRun = costSummary(s, 1000 + TRANSITION_MS).instancesUsd
     const later = costSummary(s, 1000 + TRANSITION_MS + 60_000).instancesUsd
-    expect(later - atRun).toBeCloseTo(0.0104, 4)
+    // t3.micro plus its public IPv4 address.
+    expect(later - atRun).toBeCloseTo(0.0104 + 0.005, 4)
     s = applyAction(s, { action: 'terminate', instanceId: i.id }, 200_000)
     const root = s.volumes.find((v) => v.id === i.rootVolumeId)!
     expect(root.attachedTo).toBeNull()
@@ -75,6 +76,36 @@ describe('lab state', () => {
     expect(() => applyAction(s, launch({ name: 'one-too-many' }), 10)).toThrow(/limit/)
     expect(SandboxAction.safeParse({ ...launch(), name: '<script>' }).success).toBe(false)
     expect(SandboxAction.safeParse({ action: 'sg_add_rule', securityGroupId: s.securityGroups[0].id, direction: 'ingress', protocol: 'tcp', fromPort: 22, toPort: 22, source: '999.1.1.1/40' }).success).toBe(false)
+  })
+
+  it('enforces S3, RDS and IAM rules like AWS does', () => {
+    const s = seedState(0)
+    const [site] = s.buckets!
+    applyAction(s, { action: 's3_set_account_block', enabled: true }, 1)
+    expect(() => applyAction(s, { action: 's3_set_public_read', name: site.name, enabled: true }, 2)).toThrow(/blocked_by_bpa/)
+    expect(() => applyAction(s, { action: 's3_set_logging', name: site.name, target: site.name }, 3)).toThrow(/same_bucket/)
+    applyAction(s, { action: 'rds_modify', id: 'app-db', deletionProtection: true }, 4)
+    expect(() => applyAction(s, { action: 'rds_delete', id: 'app-db' }, 5)).toThrow(/deletion_protected/)
+    applyAction(s, { action: 'iam_create_key', name: 'deploy-bot' }, 6)
+    expect(() => applyAction(s, { action: 'iam_create_key', name: 'deploy-bot' }, 7)).toThrow(/limit/)
+    expect(SandboxAction.safeParse({ action: 's3_create', name: 'Bad_Name', blockPublic: true, versioning: false, encryption: 'AES256' }).success).toBe(false)
+    expect(privateDbMission(s).done).toBe(false)
+    applyAction(s, { action: 'rds_modify', id: 'app-db', public: false, backupDays: 7 }, 8)
+    applyAction(s, { action: 'rds_encrypt', id: 'app-db' }, 9)
+    applyAction(s, { action: 'sg_remove_rule', securityGroupId: s.securityGroups.find((g) => g.name === 'legacy-db-sg')!.id, direction: 'ingress', index: 0 }, 10)
+    settle(s, 10 + TRANSITION_MS)
+    expect(privateDbMission(s).done).toBe(true)
+  })
+
+  it('upgrades a lab account created before S3, RDS and IAM existed', () => {
+    const s = seedState(0) as SimState
+    delete s.buckets
+    delete s.databases
+    delete s.iam
+    expect(upgradeState(s, 5)).toBe(true)
+    expect(s.buckets).toHaveLength(2)
+    expect(s.securityGroups.filter((g) => g.name === 'legacy-db-sg')).toHaveLength(1)
+    expect(upgradeState(s, 6)).toBe(false)
   })
 
   it('checks the web server mission from the state', () => {
@@ -109,7 +140,7 @@ describe('lab account through the API', () => {
     expect(first.scan.status).toBe('succeeded')
     expect(first.verification).toBeNull()
     const found = await ruleIds(env, id)
-    for (const r of ['sec.ebs.default_encryption_off', 'sec.ebs.unencrypted', 'sec.ec2.imdsv1', 'sec.sg.default_has_rules', 'cost.ebs.unattached', 'cost.ebs.gp2_to_gp3', 'sec.vpc.flow_logs', 'sec.sg.ssh_open']) expect(found).toContain(r)
+    for (const r of ['sec.ebs.default_encryption_off', 'sec.ebs.unencrypted', 'sec.ec2.imdsv1', 'sec.sg.default_has_rules', 'cost.ebs.unattached', 'cost.ebs.gp2_to_gp3', 'sec.vpc.flow_logs', 'sec.sg.ssh_open', 'sec.sg.db_ports_open', 'sec.s3.public_access_block', 'sec.s3.public_policy', 'sec.s3.access_logging', 'sec.rds.public', 'sec.rds.unencrypted', 'sec.iam.root_mfa', 'sec.iam.root_access_keys', 'sec.iam.password_policy', 'sec.iam.access_key_age', 'sec.iam.unused_access_key']) expect(found).toContain(r)
 
     // Clean the account: remove the legacy server, the old disk, the open SSH group and the default rules; turn on default encryption.
     let state = (await call(env, USER_A, 'GET', '/api/cloud/sandbox')).data.state as SimState
@@ -126,6 +157,23 @@ describe('lab account through the API', () => {
     await act({ action: 'sg_remove_rule', securityGroupId: def.id, direction: 'ingress', index: 0 })
     await act({ action: 'sg_remove_rule', securityGroupId: def.id, direction: 'egress', index: 0 })
     await act({ action: 'set_flow_logs', enabled: true })
+    // S3: make the website bucket private and send its access logs to the logs bucket.
+    const [site, logs] = state.buckets!
+    await act({ action: 's3_set_public_read', name: site.name, enabled: false })
+    await act({ action: 's3_set_block_public', name: site.name, enabled: true })
+    await act({ action: 's3_set_logging', name: site.name, target: logs.name })
+    // RDS: no public endpoint, encrypted copy, and the database port closed to the world.
+    await act({ action: 'rds_modify', id: 'app-db', public: false })
+    await act({ action: 'rds_encrypt', id: 'app-db' })
+    await act({ action: 'sg_remove_rule', securityGroupId: state.securityGroups.find((g) => g.name === 'legacy-db-sg')!.id, direction: 'ingress', index: 0 })
+    // IAM: protect root, set a password policy, rotate the old key and remove the unused one.
+    await act({ action: 'iam_delete_root_keys' })
+    await act({ action: 'iam_set_root_mfa', enabled: true })
+    await act({ action: 'iam_set_password_policy', policy: 'strong' })
+    const bot = state.iam!.users.find((u) => u.name === 'deploy-bot')!
+    await act({ action: 'iam_create_key', name: 'deploy-bot' })
+    await act({ action: 'iam_delete_key', name: 'deploy-bot', keyId: bot.keys[0].id })
+    await act({ action: 'iam_delete_user', name: 'old-intern' })
     const done = await act({ action: 'set_ebs_default_encryption', enabled: true })
     expect(done.missions.cleanup.done).toBe(false)
     const second = await scan(env, id)

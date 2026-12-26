@@ -113,6 +113,18 @@ test('practise in the lab: launch a server, close SSH, scan the simulated accoun
 
   await page.getByRole('button', { name: 'افحص الآن' }).click()
   await expect(page.getByText(/آخر فحص: اكتمل/)).toBeVisible({ timeout: 60_000 })
+  // The terminal changes the same account: close the public database endpoint from the CLI.
+  await page.getByRole('button', { name: 'الطرفية' }).click()
+  const prompt = page.getByRole('textbox', { name: 'الطرفية (AWS CLI محاكاة)' })
+  await prompt.fill('aws rds modify-db-instance --db-instance-identifier app-db --no-publicly-accessible')
+  await prompt.press('Enter')
+  await expect(page.getByText('"DBInstanceIdentifier": "app-db"')).toBeVisible()
+  await prompt.fill('aws rds describe-db-instances')
+  await prompt.press('Enter')
+  await expect(page.getByText('"PubliclyAccessible": false')).toBeVisible()
+  await page.getByRole('button', { name: 'S3', exact: true }).click()
+  await expect(page.getByText('عامة', { exact: true })).toBeVisible()
+
   await page.getByRole('link', { name: 'افتح النتائج' }).click()
   await expect(page.getByText('هذا حساب وهمي من المختبر')).toBeVisible()
   await expect(page.getByText(/SSH/).first()).toBeVisible()
