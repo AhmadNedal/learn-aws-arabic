@@ -1,11 +1,12 @@
 import type { ArchitectureTemplate } from '@/types'
 import { cloudExampleTemplates } from './cloudExamples'
+import { libraryTemplates } from './templateLibrary'
 
 /**
  * إحداثيات القوالب مصممة لاتجاه RTL: يبدأ تدفق البيانات من اليمين (المستخدم) وينتهي يساراً (البيانات).
  * عرض العقدة تقريباً 220 وارتفاعها 84.
  */
-export const templates: ArchitectureTemplate[] = [
+const coreTemplates: ArchitectureTemplate[] = [
   {
     id: 'static-website',
     name: 'استضافة موقع إلكتروني ثابت',
@@ -179,6 +180,7 @@ export const templates: ArchitectureTemplate[] = [
       { id: 'app-b', serviceId: 'ec2', x: 300, y: 260, label: 'خوادم المنطقة B', config: { autoScaling: true, count: 2, multiAz: true } },
       { id: 'db', serviceId: 'rds', x: 20, y: 30, label: 'RDS الأساسية', config: { multiAz: true } },
       { id: 'cache', serviceId: 'elasticache', x: 20, y: 260, config: { multiAz: true } },
+      { id: 'cw', serviceId: 'cloudwatch', x: 880, y: 330 },
     ],
     edges: [
       { source: 'users', target: 'r53', label: 'DNS' },
@@ -190,6 +192,8 @@ export const templates: ArchitectureTemplate[] = [
       { source: 'app-b', target: 'db', label: 'كتابة' },
       { source: 'app-a', target: 'cache', label: 'قراءة مؤقتة' },
       { source: 'app-b', target: 'cache', label: 'قراءة مؤقتة' },
+      { source: 'app-a', target: 'cw', label: 'مقاييس' },
+      { source: 'app-b', target: 'cw', label: 'مقاييس' },
     ],
     notes: [{ id: 'n1', text: 'RDS Multi-AZ تحتفظ بنسخة احتياطية متزامنة في المنطقة B.', x: -20, y: 440 }],
   },
@@ -217,6 +221,9 @@ export const templates: ArchitectureTemplate[] = [
     ],
   },
 ]
+
+// Core templates first, then the larger library (mostly intermediate and advanced)
+export const templates: ArchitectureTemplate[] = [...coreTemplates, ...libraryTemplates]
 
 // Cloud Intelligence before/after examples open in the builder by id but are not listed on the templates page.
 export const templateById: Record<string, ArchitectureTemplate> = Object.fromEntries([...templates, ...cloudExampleTemplates].map((t) => [t.id, t]))
