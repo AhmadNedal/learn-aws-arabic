@@ -1,0 +1,24 @@
+# Keep the build context small and never send secrets or local state into the image
+.git
+.github
+node_modules
+dist
+dist-ssr
+.wrangler
+.vercel
+test-results
+playwright-report
+e2e
+*.log
+.env
+.env.*
+!.env.example
+.dev.vars*
+*.local
+.DS_Store
+.vscode
+.idea
+Dockerfile
+.dockerignore
+wrangler.bundle.json
+wrangler.runtime.json

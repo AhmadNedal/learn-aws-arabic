@@ -32,6 +32,15 @@ npm install
 npm run dev
 ```
 
+### بـ Docker
+
+```bash
+docker build -t sahaba .
+docker run --rm -p 8787:8787 -v sahaba-data:/data sahaba
+```
+
+أو `docker compose up --build`. الصورة بتشغّل الموقع والـ API والحسابات (قاعدة D1 محلية في `/data`) على http://localhost:8787. التفاصيل والإعدادات في [docs/docker.md](docs/docker.md).
+
 ## تفعيل التحليل بالذكاء الاصطناعي (اختياري)
 
 بدون مفتاح، يعمل المحلل في **وضع العرض التوضيحي**: قواعد ثابتة مكتوبة مسبقاً، وتظهر نتائجه بوضوح على أنها ليست من الذكاء الاصطناعي.

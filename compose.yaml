@@ -1,0 +1,18 @@
+# docker compose up --build
+# Secrets come from your shell or a local .env file next to this file (never commit it).
+services:
+  sahaba:
+    build: .
+    image: sahaba:local
+    ports:
+      - "8787:8787"
+    environment:
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      AI_MODEL: ${AI_MODEL:-}
+      SAHABA_ADMIN_EMAILS: ${SAHABA_ADMIN_EMAILS:-}
+    volumes:
+      - sahaba-data:/data
+    restart: unless-stopped
+
+volumes:
+  sahaba-data:
