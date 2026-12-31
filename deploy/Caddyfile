@@ -1,0 +1,12 @@
+{$SITE_DOMAIN} {
+	encode zstd gzip
+
+	# Block the internal endpoints of the local Workers runtime
+	@internal path /cdn-cgi/*
+	respond @internal 404
+
+	reverse_proxy app:8787 {
+		# Replace any client-supplied value so rate limits apply to the real visitor address
+		header_up CF-Connecting-IP {remote_host}
+	}
+}

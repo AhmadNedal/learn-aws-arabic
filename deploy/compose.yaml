@@ -1,0 +1,36 @@
+# Public deployment: Caddy terminates HTTPS and is the only service reachable from outside.
+# Required in the .env file next to this file: SITE_DOMAIN
+name: sahaba
+
+services:
+  app:
+    image: ghcr.io/ahmadnedal/learn-aws-arabic:${IMAGE_TAG:-latest}
+    # Never publish port 8787: the local Workers runtime exposes a database explorer on it
+    environment:
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      AI_MODEL: ${AI_MODEL:-}
+      SAHABA_ADMIN_EMAILS: ${SAHABA_ADMIN_EMAILS:-}
+    volumes:
+      - app-data:/data
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      SITE_DOMAIN: ${SITE_DOMAIN:?Set SITE_DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    restart: unless-stopped
+
+volumes:
+  app-data:
+  caddy-data:
+  caddy-config:
