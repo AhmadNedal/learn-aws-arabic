@@ -11,9 +11,10 @@ const GROUPS = ['first', 'build', 'data', 'aws'] as const
 export default function DockerLab() {
   return (
     <TerminalLab
-      storageKey="sahaba:docker-lab"
+      labId="docker"
       backTo="/paths/docker"
       text={t.dockerLab}
+      chrome={t.labChrome}
       groups={GROUPS}
       missions={DOCKER_MISSIONS}
       initial={initialDockerState}

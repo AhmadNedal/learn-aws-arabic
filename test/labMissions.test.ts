@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { ar } from '../src/localization/ar.ts'
 import { DOCKER_MISSIONS, initialDockerState, runDocker } from '../src/services/dockerSim.ts'
 import { K8S_MISSIONS, initialK8sState, runK8s } from '../src/services/k8sSim.ts'
-import type { LabMission, LabState, SimLine } from '../src/services/labShell.ts'
+import { trimRun, type LabMission, type LabState, type SimLine } from '../src/services/labShell.ts'
 
 /**
  * Plays every mission's suggested commands in order, the way a learner clicks them in the lab, and checks that each
@@ -40,5 +40,15 @@ describe('lab missions', () => {
       expect(ar.k8sLab.missions[m.id].title).toBeTruthy()
       expect(ar.k8sLab.groups[m.group]).toBeTruthy()
     }
+  })
+})
+
+describe('trimRun', () => {
+  it('keeps code intact and leaves sentence punctuation to the Arabic text', () => {
+    expect(trimRun('server.js (')).toBe('server.js')
+    expect(trimRun('\u200E-e POSTGRES_PASSWORD=... ')).toBe('\u200E-e POSTGRES_PASSWORD=...')
+    expect(trimRun('8080:80.')).toBe('8080:80')
+    expect(trimRun('docker login)')).toBe('docker login')
+    expect(trimRun('(CannotPullContainerError)')).toBe('(CannotPullContainerError)')
   })
 })

@@ -1,15 +1,18 @@
 /**
  * The shared page of the terminal labs (Docker, Kubernetes): a simulated terminal with history, guided missions grouped
  * in tabs, and the project files. Each lab passes its simulator, missions and Arabic text. Nothing runs for real.
- * Progress (state and terminal history) is kept in this browser only.
+ * The session (simulator state and terminal history) is saved in the lab store, which syncs to the account when the
+ * user is signed in; completed missions are recorded in the learning store for the badges.
  */
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { Link, useSearchParams } from 'react-router'
-import { ArrowRight, Check, FileCode2, FlaskConical, RotateCcw, SquareTerminal } from 'lucide-react'
-import type { LabMission, LabState, SimLine } from '@/services/labShell'
+import { ArrowRight, Check, FileCode2, FlaskConical, ListChecks, RotateCcw, SquareTerminal } from 'lucide-react'
+import { trimRun, type LabMission, type LabState, type SimLine } from '@/services/labShell'
 import { Card, PageHeader } from '@/components/common/ui'
 import { Button } from '@/components/common/Button'
 import { ask } from '@/store/uiStore'
+import { useLabStore, type LabId, type LabLine } from '@/store/labStore'
+import { useLearningStore } from '@/store/learningStore'
 import { cn } from '@/utils/cn'
 
 export interface LabText {
@@ -33,10 +36,18 @@ export interface LabText {
   notes: Record<string, (arg: string) => string>
 }
 
+/** Text shared by every lab (tabs on small screens, the current mission above the terminal) */
+export interface LabChrome {
+  paneMissions: string
+  paneTerminal: string
+  currentMission: string
+}
+
 interface Props<S extends LabState> {
-  storageKey: string
+  labId: LabId
   backTo: string
   text: LabText
+  chrome: LabChrome
   groups: readonly string[]
   missions: readonly LabMission<S>[]
   initial: () => S
@@ -46,7 +57,7 @@ interface Props<S extends LabState> {
   defaultFile: string
 }
 
-type Line = { kind: 'in' | 'out' | 'err' | 'note' | 'info'; text: string }
+type Line = LabLine
 
 /** Latin runs inside Arabic text (commands, addresses, ids). Trailing punctuation stays outside the run. */
 const LATIN_RUN = /[A-Za-z0-9$<\u200E-][^\u0600-\u06FF«»،؛؟]*/g
@@ -56,7 +67,7 @@ function Mixed({ text }: { text: string }) {
   const parts: (string | { ltr: string })[] = []
   let last = 0
   for (const m of text.matchAll(LATIN_RUN)) {
-    const run = m[0].replace(/[\s.,،:;)]+$/, '')
+    const run = trimRun(m[0])
     if (!run) continue
     parts.push(text.slice(last, m.index), { ltr: run })
     last = m.index + run.length
@@ -77,31 +88,16 @@ function Mixed({ text }: { text: string }) {
   )
 }
 
-function load<S extends LabState>(key: string, restore?: (s: S) => S): { state: S; lines: Line[] } | null {
-  try {
-    const raw = window.localStorage.getItem(key)
-    if (!raw) return null
-    const v = JSON.parse(raw) as { state: S; lines: Line[] }
-    if (!v?.state?.events || !Array.isArray(v.lines)) return null
-    return { state: restore ? restore(v.state) : v.state, lines: v.lines }
-  } catch {
-    return null
-  }
-}
-
-function save(key: string, state: LabState, lines: Line[]) {
-  try {
-    window.localStorage.setItem(key, JSON.stringify({ state, lines: lines.slice(-300) }))
-  } catch {
-    // Storage can be full or blocked; the lab still works for this visit
-  }
-}
-
-export function TerminalLab<S extends LabState>({ storageKey, backTo, text: L, groups, missions, initial, restore, run, defaultFile }: Props<S>) {
+export function TerminalLab<S extends LabState>({ labId, backTo, text: L, chrome, groups, missions, initial, restore, run, defaultFile }: Props<S>) {
   const [params] = useSearchParams()
-  const saved = useMemo(() => load<S>(storageKey, restore), [storageKey, restore])
+  const fromStore = () => {
+    const sv = useLabStore.getState().sessions[labId]
+    if (!sv?.state) return null
+    return { state: restore ? restore(sv.state as S) : (sv.state as S), lines: sv.lines, at: sv.at }
+  }
+  const [saved] = useState(fromStore)
   const [state, setState] = useState<S>(() => saved?.state ?? initial())
-  const [lines, setLines] = useState<Line[]>(() => saved?.lines ?? [{ kind: 'info', text: L.welcome }])
+  const [lines, setLines] = useState<Line[]>(() => (saved?.lines.length ? saved.lines : [{ kind: 'info', text: L.welcome }]))
   const [input, setInput] = useState('')
   const [history, setHistory] = useState<string[]>([])
   const [cursor, setCursor] = useState(-1)
@@ -110,24 +106,56 @@ export function TerminalLab<S extends LabState>({ storageKey, backTo, text: L, g
     return g && groups.includes(g) ? g : groups[0]
   })
   const [file, setFile] = useState(defaultFile)
-  const end = useRef<HTMLDivElement>(null)
+  const [pane, setPane] = useState<'missions' | 'terminal'>('missions')
+  const log = useRef<HTMLDivElement>(null)
+  const panes = useRef<HTMLDivElement>(null)
   const field = useRef<HTMLInputElement>(null)
+  /** The session time this page last wrote or loaded; a newer one in the store came from another device */
+  const seen = useRef(saved?.at ?? 0)
+  const touched = useRef(false)
+  const completeLabMissions = useLearningStore((s) => s.completeLabMissions)
 
   useEffect(() => {
-    end.current?.scrollIntoView({ block: 'nearest' })
-  }, [lines])
+    const el = log.current
+    if (el) el.scrollTop = el.scrollHeight
+  }, [lines, pane])
 
-  useEffect(() => save(storageKey, state, lines), [storageKey, state, lines])
+  // save after each change made on this page
+  useEffect(() => {
+    if (!touched.current) return
+    const at = Math.max(Date.now(), seen.current + 1)
+    seen.current = at
+    useLabStore.getState().saveSession(labId, state, lines, at)
+  }, [labId, state, lines])
+
+  // a session synced from another device replaces this one, unless this page changed it more recently
+  useEffect(
+    () =>
+      useLabStore.subscribe((st) => {
+        const sv = st.sessions[labId]
+        if (!sv || sv.at <= seen.current) return
+        seen.current = sv.at
+        touched.current = false
+        setState(sv.state ? (restore ? restore(sv.state as S) : (sv.state as S)) : initial())
+        setLines(sv.lines.length ? sv.lines : [{ kind: 'info', text: L.welcome }])
+      }),
+    [labId, restore, initial, L.welcome],
+  )
 
   const done = useMemo(() => new Set(missions.filter((m) => m.check(state)).map((m) => m.id)), [missions, state])
+  useEffect(() => {
+    if (done.size) completeLabMissions(labId, [...done])
+  }, [done, labId, completeLabMissions])
   const groupMissions = missions.filter((m) => m.group === group)
   const current = groupMissions.find((m) => !done.has(m.id))?.id
+  const currentText = current ? L.missions[current] : null
 
   const noteText = (l: Extract<SimLine, { kind: 'note' }>) => L.notes[l.key]?.(l.arg ?? '') ?? l.key
 
   const exec = (line: string) => {
     const cmd = line.trim()
     if (!cmd) return
+    touched.current = true
     setHistory((h) => [...h.filter((x) => x !== cmd), cmd].slice(-50))
     setCursor(-1)
     setInput('')
@@ -141,12 +169,25 @@ export function TerminalLab<S extends LabState>({ storageKey, backTo, text: L, g
     const add: Line[] = [{ kind: 'in', text: cmd }, ...r.map((l): Line => (l.kind === 'note' ? { kind: 'note', text: noteText(l) } : l))]
     setLines((cur) => [...cur, ...add].slice(-400))
     setState(next)
-    field.current?.focus()
+    field.current?.focus({ preventScroll: true })
+  }
+
+  /** A suggested command: run it and, on small screens, show the terminal */
+  const tryHint = (h: string) => {
+    exec(h)
+    if (pane === 'terminal' || window.matchMedia('(min-width: 1024px)').matches) return
+    setPane('terminal')
+    // bring the terminal to the top of the screen, under the sticky tabs
+    requestAnimationFrame(() => {
+      const top = (panes.current?.getBoundingClientRect().top ?? 0) + window.scrollY - 140
+      window.scrollTo({ top: Math.max(0, top) })
+    })
   }
 
   const reset = async () => {
     const r = await ask({ title: L.reset, message: L.resetConfirm, danger: true })
     if (r !== 'confirm') return
+    touched.current = true
     setState(initial())
     setLines([{ kind: 'info', text: L.welcome }])
   }
@@ -166,6 +207,21 @@ export function TerminalLab<S extends LabState>({ storageKey, backTo, text: L, g
     }
   }
 
+  const hintButton = (h: string, hi: number, compact = false) => (
+    <button
+      key={`${hi}-${h}`}
+      type="button"
+      dir="ltr"
+      onClick={() => tryHint(h)}
+      className={cn(
+        'rounded-lg border border-line text-start font-mono text-muted hover:border-aws/50 hover:text-fg',
+        compact ? 'max-w-[85vw] shrink-0 truncate px-2 py-1 text-[0.7rem]' : 'block w-full px-2 py-1 text-[0.72rem] break-all',
+      )}
+    >
+      {h}
+    </button>
+  )
+
   return (
     <div>
       <PageHeader
@@ -184,8 +240,25 @@ export function TerminalLab<S extends LabState>({ storageKey, backTo, text: L, g
         }
       />
 
-      <div className="grid gap-6 lg:grid-cols-[22rem_1fr]">
-        <aside className="min-w-0 space-y-4">
+      {/* small screens: one pane at a time */}
+      <div className="sticky top-16 z-10 mb-4 flex gap-1 rounded-xl border border-line bg-bg/90 p-1 backdrop-blur lg:hidden" role="tablist" data-lab-panes>
+        {(['missions', 'terminal'] as const).map((k) => (
+          <button
+            key={k}
+            role="tab"
+            aria-selected={pane === k}
+            onClick={() => setPane(k)}
+            className={cn('flex flex-1 items-center justify-center gap-1.5 rounded-lg py-2 text-sm transition-colors', pane === k ? 'bg-aws-soft text-fg' : 'text-muted')}
+          >
+            {k === 'missions' ? <ListChecks className="size-4" /> : <SquareTerminal className="size-4" />}
+            {k === 'missions' ? chrome.paneMissions : chrome.paneTerminal}
+            {k === 'missions' && <span className="text-xs text-subtle">{L.progress(done.size, missions.length)}</span>}
+          </button>
+        ))}
+      </div>
+
+      <div ref={panes} className="grid gap-6 lg:grid-cols-[22rem_1fr]">
+        <aside className={cn('min-w-0 space-y-4 lg:block', pane === 'missions' ? 'block' : 'hidden')}>
           <Card className="p-4">
             <div className="mb-3 flex items-center justify-between">
               <h2 className="flex items-center gap-2 text-sm font-semibold">
@@ -213,7 +286,7 @@ export function TerminalLab<S extends LabState>({ storageKey, backTo, text: L, g
                 const isDone = done.has(m.id)
                 const active = m.id === current
                 return (
-                  <li key={m.id} className={cn('rounded-xl border p-3', active ? 'border-aws/50 bg-aws-soft/30' : 'border-line', isDone && 'opacity-70')}>
+                  <li key={m.id} className={cn('rounded-xl border p-3', active ? 'border-aws/50 bg-aws-soft/30' : 'border-line', isDone && 'opacity-70')} data-mission={m.id} data-done={isDone}>
                     <div className="flex items-center gap-2 text-sm font-medium">
                       <span className={cn('flex size-5 shrink-0 items-center justify-center rounded-full border', isDone ? 'border-success bg-success text-[#052e16]' : 'border-line-strong')}>
                         {isDone && <Check className="size-3" strokeWidth={3} />}
@@ -225,17 +298,7 @@ export function TerminalLab<S extends LabState>({ storageKey, backTo, text: L, g
                     {active && (
                       <div className="mt-2 space-y-1.5">
                         <div className="text-xs text-subtle">{L.tryThis}</div>
-                        {text.hints.map((h) => (
-                          <button
-                            key={h}
-                            type="button"
-                            dir="ltr"
-                            onClick={() => exec(h)}
-                            className="block w-full rounded-lg border border-line px-2 py-1 text-start font-mono text-[0.72rem] break-all text-muted hover:border-aws/50 hover:text-fg"
-                          >
-                            {h}
-                          </button>
-                        ))}
+                        {text.hints.map((h, hi) => hintButton(h, hi))}
                       </div>
                     )}
                   </li>
@@ -265,46 +328,66 @@ export function TerminalLab<S extends LabState>({ storageKey, backTo, text: L, g
           </Card>
         </aside>
 
-        <Card className="flex min-w-0 flex-col overflow-hidden bg-[#0b0e14] p-0">
-          <div className="flex items-center gap-2 border-b border-line px-4 py-2 text-xs text-muted">
-            <SquareTerminal className="size-4" />
-            {L.terminal}
-          </div>
-          <div dir="ltr" className="h-[34rem] overflow-auto px-4 py-3 text-start font-mono text-[0.8rem] leading-relaxed" onClick={() => field.current?.focus()} role="log" aria-live="polite">
-            {lines.map((l, i) => (
-              <pre
-                key={i}
-                dir={l.kind === 'note' || l.kind === 'info' ? 'rtl' : 'ltr'}
-                className={cn(
-                  l.kind === 'out' ? 'whitespace-pre' : 'break-words whitespace-pre-wrap',
-                  l.kind === 'in' && 'text-aws',
-                  l.kind === 'err' && 'text-danger',
-                  l.kind === 'info' && 'font-sans text-muted',
-                  l.kind === 'note' && 'my-1 rounded-lg border border-accent/30 bg-accent-soft/30 px-2 py-1 font-sans text-accent',
-                  l.kind === 'out' && 'text-fg',
-                )}
-              >
-                {l.kind === 'in' ? `$ ${l.text}` : l.kind === 'note' || l.kind === 'info' ? <Mixed text={l.text} /> : l.text}
-              </pre>
-            ))}
-            <div className="flex items-center gap-2" ref={end}>
-              <span className="text-aws">$</span>
-              <input
-                ref={field}
-                dir="ltr"
-                className="flex-1 bg-transparent text-fg outline-none placeholder:text-subtle"
-                value={input}
-                placeholder={L.placeholder}
-                spellCheck={false}
-                autoCapitalize="off"
-                autoComplete="off"
-                aria-label={L.terminal}
-                onChange={(e) => setInput(e.target.value)}
-                onKeyDown={onKey}
-              />
+        <div className={cn('min-w-0 space-y-3 lg:block', pane === 'terminal' ? 'block' : 'hidden')}>
+          {/* small screens: the current mission's commands stay one tap away */}
+          {currentText && (
+            <div className="rounded-xl border border-aws/40 bg-aws-soft/20 p-3 lg:hidden" data-current-mission>
+              <div className="mb-2 text-xs text-muted">
+                {chrome.currentMission}: <span className="font-semibold text-fg">{currentText.title}</span>
+              </div>
+              <div className="flex gap-1.5 overflow-x-auto pb-1">{currentText.hints.map((h, hi) => hintButton(h, hi, true))}</div>
             </div>
-          </div>
-        </Card>
+          )}
+          <Card className="flex flex-col overflow-hidden bg-[#0b0e14] p-0">
+            <div className="flex items-center gap-2 border-b border-line px-4 py-2 text-xs text-muted">
+              <SquareTerminal className="size-4" />
+              {L.terminal}
+            </div>
+            <div
+              ref={log}
+              dir="ltr"
+              className="h-[62vh] overflow-auto px-3 py-3 text-start font-mono text-[0.72rem] leading-relaxed sm:px-4 lg:h-[34rem] lg:text-[0.8rem]"
+              onClick={() => field.current?.focus({ preventScroll: true })}
+              role="log"
+              aria-live="polite"
+            >
+              {lines.map((l, i) => (
+                <pre
+                  key={i}
+                  dir={l.kind === 'note' || l.kind === 'info' ? 'rtl' : 'ltr'}
+                  className={cn(
+                    l.kind === 'out' ? 'whitespace-pre' : 'break-words whitespace-pre-wrap',
+                    l.kind === 'in' && 'text-aws',
+                    l.kind === 'err' && 'text-danger',
+                    l.kind === 'info' && 'font-sans text-muted',
+                    l.kind === 'note' && 'my-1 rounded-lg border border-accent/30 bg-accent-soft/30 px-2 py-1 font-sans text-accent',
+                    l.kind === 'out' && 'text-fg',
+                  )}
+                >
+                  {l.kind === 'in' ? `$ ${l.text}` : l.kind === 'note' || l.kind === 'info' ? <Mixed text={l.text} /> : l.text}
+                </pre>
+              ))}
+              <div className="flex items-center gap-2">
+                <span className="text-aws">$</span>
+                <input
+                  ref={field}
+                  dir="ltr"
+                  className="min-w-0 flex-1 bg-transparent text-fg outline-none placeholder:text-subtle"
+                  value={input}
+                  placeholder={L.placeholder}
+                  spellCheck={false}
+                  autoCapitalize="off"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  enterKeyHint="send"
+                  aria-label={L.terminal}
+                  onChange={(e) => setInput(e.target.value)}
+                  onKeyDown={onKey}
+                />
+              </div>
+            </div>
+          </Card>
+        </div>
       </div>
     </div>
   )

@@ -1,8 +1,31 @@
-import { Award, BookOpen, Briefcase, CalendarCheck, CalendarDays, ClipboardCheck, Flame, GraduationCap, Layers, ListChecks, Medal, PenTool, Rocket, ShieldCheck, Star, Trophy, Wrench, type LucideIcon } from 'lucide-react'
+import {
+  Award,
+  BookOpen,
+  Boxes,
+  Briefcase,
+  CalendarCheck,
+  CalendarDays,
+  ClipboardCheck,
+  FlaskConical,
+  Flame,
+  GraduationCap,
+  Layers,
+  ListChecks,
+  Medal,
+  PenTool,
+  Rocket,
+  ShieldCheck,
+  ShipWheel,
+  Star,
+  Trophy,
+  Wrench,
+  type LucideIcon,
+} from 'lucide-react'
 import type { ExamAttempt } from '@/store/learningStore'
 import { challenges } from './challenges'
 import { fixChallenges } from './fixChallenges'
 import { learningPaths } from './learningPaths'
+import { LAB_MISSIONS, labDone } from './labs'
 import { dateKey } from '@/utils/format'
 
 /** ما تحتاجه الشارات من حالة المستخدم */
@@ -16,6 +39,8 @@ export interface BadgeContext {
   streak: { current: number; best: number }
   /** عدد أيام تحدّي اليوم اللي جاوب فيها */
   dailyAnswered: number
+  /** Lab missions completed at least once, keyed "lab:mission" */
+  labMissions: Record<string, number>
 }
 
 export type BadgeTier = 'bronze' | 'silver' | 'gold'
@@ -85,6 +110,16 @@ export const badges: BadgeDef[] = [
     progress: (c) => [Object.keys(c.challengeResults).filter((k) => k.startsWith('iv:')).length, 1],
   },
   { id: 'interview-3', title: 'جاهز للمقابلات', description: 'نجحت بثلاث مقابلات System Design', icon: Rocket, tier: 'gold', progress: (c) => [passed(c, (k) => k.startsWith('iv:')), 3] },
+  { id: 'lab-first', title: 'أول مهمة بالمختبر', description: 'خلّصت أول مهمة بمختبر Docker أو Kubernetes', icon: FlaskConical, tier: 'bronze', progress: (c) => [Math.min(1, Object.keys(c.labMissions).length), 1] },
+  {
+    id: 'lab-docker',
+    title: 'قبطان الحاويات',
+    description: 'خلّصت كل مهام مختبر Docker، من أول حاوية لحد Fargate',
+    icon: Boxes,
+    tier: 'gold',
+    progress: (c) => [labDone('docker', c.labMissions), LAB_MISSIONS.docker.length],
+  },
+  { id: 'lab-k8s', title: 'ربّان Kubernetes', description: 'خلّصت كل مهام مختبر Kubernetes، من أول Pod لحد EKS', icon: ShipWheel, tier: 'gold', progress: (c) => [labDone('k8s', c.labMissions), LAB_MISSIONS.k8s.length] },
   { id: 'daily-first', title: 'سؤال الصباح', description: 'جاوبت أول تحدّي يومي', icon: CalendarDays, tier: 'bronze', progress: (c) => [c.dailyAnswered, 1] },
   { id: 'daily-30', title: 'ما بيفوّت يوم', description: 'جاوبت 30 تحدّي يومي', icon: CalendarDays, tier: 'gold', progress: (c) => [c.dailyAnswered, 30] },
   { id: 'streak-3', title: 'بداية العادة', description: 'تعلّمت 3 أيام متتالية', icon: Flame, tier: 'bronze', progress: (c) => [c.streak.best, 3] },

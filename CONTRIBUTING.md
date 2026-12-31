@@ -84,6 +84,8 @@ q(
    ```bash
    npm run lint
    npm run build
+   npm test
+   npm run test:e2e:labs   # only if you changed the Docker or Kubernetes labs
    ```
 3. جرّب تعديلك بالمتصفح، على الشاشة الكبيرة والجوال.
 4. اعمل Commit بوصف قصير بالإنجليزي، وارفع الفرع على نسختك:

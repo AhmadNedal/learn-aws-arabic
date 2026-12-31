@@ -3,7 +3,7 @@ import { persist } from 'zustand/middleware'
 import { persistStorage, STORAGE_KEYS } from '@/services/storageService'
 import { dateKey } from '@/utils/format'
 
-export type ActivityType = 'lesson' | 'service' | 'architecture' | 'challenge' | 'analysis' | 'exam' | 'interview' | 'daily'
+export type ActivityType = 'lesson' | 'service' | 'architecture' | 'challenge' | 'analysis' | 'exam' | 'interview' | 'daily' | 'lab'
 
 export type ExamMode = 'full' | 'practice' | 'mistakes'
 
@@ -62,6 +62,10 @@ interface LearningState {
   badges: Record<string, number>
   /** إجابات تحدّي اليوم حسب التاريخ */
   daily: Record<string, DailyAnswer>
+  /** Lab missions completed at least once, keyed "lab:mission", with the time of the first completion */
+  labMissions: Record<string, number>
+
+  completeLabMissions: (lab: string, missionIds: string[]) => void
 
   answerDaily: (key: string, answer: Omit<DailyAnswer, 'at'>) => void
 
@@ -93,6 +97,16 @@ export const useLearningStore = create<LearningState>()(
       activeDays: {},
       badges: {},
       daily: {},
+      labMissions: {},
+
+      completeLabMissions: (lab, missionIds) => {
+        const owned = get().labMissions ?? {}
+        const fresh = missionIds.filter((id) => !owned[`${lab}:${id}`])
+        if (!fresh.length) return
+        const now = Date.now()
+        set({ labMissions: { ...owned, ...Object.fromEntries(fresh.map((id) => [`${lab}:${id}`, now])) } })
+        get().recordActivity('lab')
+      },
 
       answerDaily: (key, answer) => {
         const daily = get().daily ?? {}

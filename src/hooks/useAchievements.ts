@@ -22,9 +22,10 @@ export function useBadgeContext(): BadgeContext & { todayActive: boolean } {
       savedDesigns,
       streak,
       dailyAnswered: Object.keys(l.daily ?? {}).length,
+      labMissions: l.labMissions ?? {},
       todayActive: streak.today,
     }
-  }, [l.daily, l.activeDays, l.activity, l.learnedServices, l.completedLessons, l.challengeResults, l.examAttempts, l.examMistakes, savedDesigns])
+  }, [l.labMissions, l.daily, l.activeDays, l.activity, l.learnedServices, l.completedLessons, l.challengeResults, l.examAttempts, l.examMistakes, savedDesigns])
 }
 
 export const badgeDone = (b: (typeof badges)[number], c: BadgeContext) => {

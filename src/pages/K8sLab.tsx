@@ -11,9 +11,10 @@ const GROUPS = ['basics', 'ops', 'eks'] as const
 export default function K8sLab() {
   return (
     <TerminalLab
-      storageKey="sahaba:k8s-lab"
+      labId="k8s"
       backTo="/paths/kubernetes"
       text={t.k8sLab}
+      chrome={t.labChrome}
       groups={GROUPS}
       missions={K8S_MISSIONS}
       initial={initialK8sState}

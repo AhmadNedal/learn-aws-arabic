@@ -8,10 +8,11 @@ import type { ArchVersion, SavedArchitecture } from '@/types'
 import { useUserStore } from '@/store/userStore'
 import { useLearningStore, type ChallengeResult, type DailyAnswer, type ExamAttempt } from '@/store/learningStore'
 import { trimVersions, useArchitectureStore } from '@/store/architectureStore'
+import { mergeLabSessions, useLabStore, type LabId, type LabSession } from '@/store/labStore'
 import { accountApi, ApiError, type AccountUser, type SyncDoc, type SyncKind } from './accountService'
 import { clearAllData } from './storageService'
 
-const KINDS: SyncKind[] = ['profile', 'learning', 'architectures']
+const KINDS: SyncKind[] = ['profile', 'learning', 'architectures', 'labs']
 const META_KEY = 'sahaba:sync'
 
 export type AuthStatus = 'checking' | 'disabled' | 'guest' | 'user'
@@ -61,7 +62,7 @@ function writeMeta(m: Meta) {
 type Doc = Record<string, unknown>
 
 const PROFILE_KEYS = ['onboarded', 'name', 'level', 'goals', 'services', 'allServices', 'startMode', 'aiMode', 'createdAt'] as const
-const LEARNING_KEYS = ['completedLessons', 'learnedServices', 'viewedServices', 'challengeResults', 'activity', 'lastLesson', 'examAttempts', 'examMistakes', 'activeDays', 'badges', 'daily'] as const
+const LEARNING_KEYS = ['completedLessons', 'learnedServices', 'viewedServices', 'challengeResults', 'activity', 'lastLesson', 'examAttempts', 'examMistakes', 'activeDays', 'badges', 'daily', 'labMissions'] as const
 
 function localDoc(kind: SyncKind): Doc {
   if (kind === 'profile') {
@@ -72,6 +73,7 @@ function localDoc(kind: SyncKind): Doc {
     const s = useLearningStore.getState()
     return Object.fromEntries(LEARNING_KEYS.map((k) => [k, s[k]]))
   }
+  if (kind === 'labs') return { sessions: useLabStore.getState().sessions }
   const s = useArchitectureStore.getState()
   return { saved: fitVersions(s.saved), deleted: s.deleted }
 }
@@ -101,6 +103,8 @@ function applyDoc(kind: SyncKind, data: Doc) {
     } else if (kind === 'learning') {
       const patch = Object.fromEntries(LEARNING_KEYS.filter((k) => k in data).map((k) => [k, data[k]]))
       useLearningStore.setState(patch)
+    } else if (kind === 'labs') {
+      useLabStore.setState({ sessions: (data.sessions ?? {}) as Partial<Record<LabId, LabSession>> })
     } else {
       const saved = (data.saved ?? {}) as Record<string, SavedArchitecture>
       const deleted = (data.deleted ?? {}) as Record<string, number>
@@ -117,7 +121,21 @@ function applyDoc(kind: SyncKind, data: Doc) {
 function emptyDoc(kind: SyncKind, user: AccountUser): Doc {
   if (kind === 'profile') return { onboarded: false, name: user.name, level: 'beginner', goals: [], services: [], allServices: false, startMode: 'template', aiMode: 'auto', createdAt: Date.now() }
   if (kind === 'learning')
-    return { completedLessons: {}, learnedServices: {}, viewedServices: {}, challengeResults: {}, activity: [], lastLesson: null, examAttempts: [], examMistakes: {}, activeDays: {}, badges: {}, daily: {} }
+    return {
+      completedLessons: {},
+      learnedServices: {},
+      viewedServices: {},
+      challengeResults: {},
+      activity: [],
+      lastLesson: null,
+      examAttempts: [],
+      examMistakes: {},
+      activeDays: {},
+      badges: {},
+      daily: {},
+      labMissions: {},
+    }
+  if (kind === 'labs') return { sessions: {} }
   return { saved: {}, deleted: {} }
 }
 
@@ -183,6 +201,7 @@ function mergeLearning(a: Doc, b: Doc): Doc {
     badges: minTs(a.badges as Record<string, number>, b.badges as Record<string, number>),
     // تحدّي اليوم: أول إجابة لكل يوم هي اللي بتنحسب
     daily: firstDaily(a.daily as Record<string, DailyAnswer> | undefined, b.daily as Record<string, DailyAnswer> | undefined),
+    labMissions: minTs(a.labMissions as Record<string, number>, b.labMissions as Record<string, number>),
   }
 }
 
@@ -220,6 +239,7 @@ function mergeArchitectures(a: Doc, b: Doc): Doc {
 function merge(kind: SyncKind, local: Doc, server: Doc, guestJoin: boolean): Doc {
   if (kind === 'learning') return mergeLearning(local, server)
   if (kind === 'architectures') return mergeArchitectures(local, server)
+  if (kind === 'labs') return { sessions: mergeLabSessions(local.sessions as Partial<Record<LabId, LabSession>>, server.sessions as Partial<Record<LabId, LabSession>>) }
   // الملف الشخصي: نسخة الحساب أولى، إلا إذا كان الحساب جديداً ولم يُكمل خطوات البداية
   if (guestJoin && !server.onboarded && local.onboarded) return local
   return server
@@ -265,7 +285,8 @@ async function push(kind: SyncKind, attempt = 0): Promise<void> {
 function schedule(kind: SyncKind) {
   if (applying || !meta.userId) return
   window.clearTimeout(timers[kind])
-  timers[kind] = window.setTimeout(() => push(kind), 1500)
+  // lab sessions change with every command: wait for a pause, so typing does not use up the sync rate limit
+  timers[kind] = window.setTimeout(() => push(kind), kind === 'labs' ? 8000 : 1500)
 }
 
 function watchStores() {
@@ -274,6 +295,7 @@ function watchStores() {
     useUserStore.subscribe((s, p) => PROFILE_KEYS.some((k) => s[k] !== p[k]) && schedule('profile')),
     useLearningStore.subscribe((s, p) => LEARNING_KEYS.some((k) => s[k] !== p[k]) && schedule('learning')),
     useArchitectureStore.subscribe((s, p) => (s.saved !== p.saved || s.deleted !== p.deleted) && schedule('architectures')),
+    useLabStore.subscribe((s, p) => s.sessions !== p.sessions && schedule('labs')),
   )
 }
 

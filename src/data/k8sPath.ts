@@ -19,7 +19,7 @@ export const k8sPath: LearningPath = {
   description:
     'بعد ما تعلّمت Docker، الخطوة الجاية إدارة حاويات كثيرة على أكثر من خادم. بهالمسار بتفهم Kubernetes من الأساس: الـ Pods والـ Deployments والـ Services، والتحديث بدون توقف، والرجوع عن نسخة خربانة، والأسرار. وبعدين بتنقل كل هالشي لـ Amazon EKS على AWS. كل وحدة معها مهام عملية في مختبر Kubernetes داخل المنصة.',
   difficulty: 'intermediate',
-  hours: 6,
+  hours: 7,
   tags: ['devops'],
   services: ['eks', 'ecr', 'elb', 'iam'],
   challenges: [],
@@ -174,14 +174,31 @@ export const k8sPath: LearningPath = {
           'أسهل طريقة تعمل فيها عنقود هي أداة eksctl: بأمر واحد بتجهّز الـ VPC والعنقود والعقد، وبتضبط kubectl يحكي مع العنقود الجديد. وبعدها بتطبّق نفس ملفات YAML.',
           [
             code(
-              'eksctl create cluster --name sahaba --region us-east-1 --nodes 2   # takes about 15 minutes\nkubectl get nodes\n\n# A cluster someone else created? Point kubectl at it:\naws eks update-kubeconfig --region us-east-1 --name sahaba\n\nkubectl apply -f deployment.yaml -f service.yaml\nkubectl get svc my-app      # EXTERNAL-IP becomes an *.elb.amazonaws.com address',
+              'eksctl create cluster --name sahaba --region us-east-1 --nodes 2 --with-oidc   # takes about 15 minutes\nkubectl get nodes\n\n# A cluster someone else created? Point kubectl at it:\naws eks update-kubeconfig --region us-east-1 --name sahaba\n\nkubectl apply -f deployment.yaml -f service.yaml\nkubectl get svc my-app      # EXTERNAL-IP becomes an *.elb.amazonaws.com address',
               'إنشاء عنقود ونشر التطبيق',
             ),
             text('لما تخلّص، الترتيب مهم: احذف أولاً كل خدمة إلها EXTERNAL-IP، حتى يحذف Kubernetes موازن الحمل اللي أنشأه، وبعدين احذف العنقود. إذا حذفت العنقود أولاً، ممكن يضل موازن الحمل شغّال وتضل تدفع عليه.'),
             code('kubectl get svc --all-namespaces\nkubectl delete svc my-app\neksctl delete cluster --name sahaba', 'التنظيف بالترتيب الصحيح'),
           ],
         ),
-        lab('k8s-lab-eks', 'مختبر: عنقود EKS ونشر وتنظيف', 25, 'eks'),
+        lesson(
+          'k8s-helm-ingress',
+          'Helm وIngress: موازن ALB واحد لكل تطبيقاتك',
+          20,
+          'خدمة LoadBalancer بتعمل موازن حمل لكل خدمة، وهاد بيكلّف لما تكثر الخدمات. الـ Ingress بيحل هالمشكلة: موازن ALB واحد بيوزّع الطلبات على عدة خدمات حسب المسار أو اسم النطاق. وعلى EKS اللي بيحوّل الـ Ingress لموازن ALB حقيقي هو AWS Load Balancer Controller، وأسهل طريقة تثبّته فيها هي Helm.',
+          [
+            text('Helm هو مدير الحزم لـ Kubernetes. المخطط (Chart) بيجمع كل ملفات YAML لبرنامج كامل مع إعدادات بتغيّرها بـ ‎--set، وبتثبّته وبتحدّثه وبترجع عنه بأوامر helm install وupgrade وrollback.'),
+            text(
+              'الـ Controller بيحتاج صلاحيات على AWS حتى يعمل موازنات الحمل. الطريقة الآمنة: حساب خدمة (ServiceAccount) مربوط بدور IAM، فبياخذ صلاحيات مؤقتة بدون أي مفاتيح. وهاد بيحتاج مزوّد OIDC للعنقود، وeksctl بيفعّله بالخيار ‎--with-oidc.',
+            ),
+            code(
+              'eksctl create iamserviceaccount --cluster sahaba --namespace kube-system \\\n  --name aws-load-balancer-controller \\\n  --attach-policy-arn arn:aws:iam::123456789012:policy/AWSLoadBalancerControllerIAMPolicy --approve\n\nhelm repo add eks https://aws.github.io/eks-charts\nhelm install aws-load-balancer-controller eks/aws-load-balancer-controller -n kube-system \\\n  --set clusterName=sahaba --set serviceAccount.create=false \\\n  --set serviceAccount.name=aws-load-balancer-controller\n\nkubectl apply -f ingress.yaml\nkubectl get ingress     # ADDRESS: k8s-default-myapp-....elb.amazonaws.com',
+              'تثبيت الـ Controller ونشر Ingress (الرقم 123456789012 حساب مثال)',
+            ),
+            tip('موازن ALB اللي بيعمله الـ Ingress بيضل شغّال طول ما الـ Ingress موجود، حتى لو حذفت العنقود بالترتيب الغلط. احذف الـ Ingress أولاً.'),
+          ],
+        ),
+        lab('k8s-lab-eks', 'مختبر: EKS وموازنات الحمل والتنظيف', 30, 'eks'),
         lesson('k8s-ecs-vs-eks', 'ECS ولا EKS؟', 10, 'الاثنين بيشغّلوا حاوياتك بشكل ممتاز على AWS. السؤال الحقيقي: قدّيش بدك من Kubernetes؟', [
           text('• ECS: أبسط، ومتكامل مع AWS بالكامل، وما عليه رسوم لطبقة التحكم. مناسب لأغلب التطبيقات اللي بتشتغل على AWS بس.'),
           text('• EKS: نفس Kubernetes اللي بيشتغل بأي مكان، ومعه أدوات المجتمع الضخمة (Helm وArgo CD وغيرها). مناسب لما فريقك بيعرف Kubernetes، أو بدك تشغّل نفس الشي بأكثر من بيئة.'),

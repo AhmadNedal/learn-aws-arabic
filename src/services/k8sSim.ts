@@ -31,6 +31,16 @@ export type K8sNoteKey =
   | 'notKubectl'
   | 'unknown'
   | 'pipeOnly'
+  | 'probeFail'
+  | 'probeFixed'
+  | 'helmRepo'
+  | 'lbcInstalled'
+  | 'saMissing'
+  | 'noOidc'
+  | 'saCreated'
+  | 'ingressPending'
+  | 'ingressNoController'
+  | 'ingressReady'
 
 export type SimLine = Line<K8sNoteKey>
 
@@ -54,6 +64,8 @@ export interface Deployment {
   history: { revision: number; image: string; hash: string }[]
   created: number
   env: Record<string, string>
+  /** readinessProbe httpGet path, if the deployment has one */
+  probe?: string
 }
 
 export interface Service {
@@ -77,6 +89,11 @@ export interface Cluster {
   secrets: Record<string, Record<string, string>>
   configmaps: Record<string, Record<string, string>>
   hpas: string[]
+  helm: Record<string, { chart: string; namespace: string; revision: number; values: string[]; at: number }>
+  serviceAccounts: string[]
+  ingresses: { name: string; service: string; created: number }[]
+  /** eksctl --with-oidc: needed for IAM roles for service accounts */
+  oidc: boolean
 }
 
 export interface K8sState {
@@ -89,6 +106,7 @@ export interface K8sState {
   contexts: Record<string, string>
   context: string
   forwards: Record<string, { cluster: string; service: string; port: number }>
+  helmRepos: string[]
 }
 
 const LOCAL = 'kind-lab'
@@ -142,23 +160,98 @@ spec:
   ports:
     - port: 80
       targetPort: 3000`,
-  'cluster.yaml': `# eksctl config: the same cluster as "eksctl create cluster --name sahaba --nodes 2"
+  'cluster.yaml': `# eksctl config: the same cluster as "eksctl create cluster --name sahaba --nodes 2 --with-oidc"
 apiVersion: eksctl.io/v1alpha5
 kind: ClusterConfig
 metadata:
   name: sahaba
   region: ${LAB_REGION}
+iam:
+  withOIDC: true
 managedNodeGroups:
   - name: ng-1
     instanceType: t3.medium
     desiredCapacity: 2
     minSize: 2
     maxSize: 4`,
+  'ingress.yaml': `apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: my-app
+  annotations:
+    # Handled by the AWS Load Balancer Controller: one Application Load Balancer
+    alb.ingress.kubernetes.io/scheme: internet-facing
+    alb.ingress.kubernetes.io/target-type: ip
+spec:
+  ingressClassName: alb
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: my-app
+                port:
+                  number: 80`,
+  'probes/api.yaml': `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: api
+  template:
+    metadata:
+      labels:
+        app: api
+    spec:
+      containers:
+        - name: api
+          image: nginx:1.28
+          readinessProbe:
+            httpGet:
+              # nginx has no /healthz page, so this check always fails
+              path: /healthz
+              port: 80
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+spec:
+  selector:
+    app: api
+  ports:
+    - port: 80`,
+  'probes/api-fixed.yaml': `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: api
+  template:
+    metadata:
+      labels:
+        app: api
+    spec:
+      containers:
+        - name: api
+          image: nginx:1.28
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 80`,
 }
 
 function newCluster(kind: Cluster['kind'], name: string): Cluster {
   const nodes = kind === 'local' ? ['lab-control-plane', 'lab-worker', 'lab-worker2'] : ['ip-192-168-12-34.ec2.internal', 'ip-192-168-71-205.ec2.internal']
-  return { kind, name, nodes, deployments: [], pods: [], services: [], secrets: {}, configmaps: {}, hpas: [] }
+  return { kind, name, nodes, deployments: [], pods: [], services: [], secrets: {}, configmaps: {}, hpas: [], helm: {}, serviceAccounts: [], ingresses: [], oidc: false }
 }
 
 export function initialK8sState(): K8sState {
@@ -171,6 +264,7 @@ export function initialK8sState(): K8sState {
     contexts: { [LOCAL]: LOCAL },
     context: LOCAL,
     forwards: {},
+    helmRepos: [],
   }
 }
 
@@ -199,7 +293,13 @@ function podStatus(s: K8sState, p: Pod) {
   return a < START_MS ? 'ContainerCreating' : 'Running'
 }
 
-const isReady = (s: K8sState, p: Pod) => podStatus(s, p) === 'Running'
+/** nginx answers 200 only on paths it serves; the lab's apps serve "/" */
+const probeOk = (d: Deployment | undefined) => !d?.probe || d.probe === '/'
+function ownerOf(s: K8sState, p: Pod) {
+  for (const c of Object.values(s.clusters)) if (c.pods.includes(p)) return c.deployments.find((d) => d.name === p.owner)
+  return undefined
+}
+const isReady = (s: K8sState, p: Pod) => podStatus(s, p) === 'Running' && probeOk(ownerOf(s, p))
 
 function makePod(s: K8sState, c: Cluster, d: Deployment, image = d.image, hash = d.hash): Pod {
   const n = ++s.seq
@@ -239,6 +339,20 @@ function lbHost(svc: Service) {
   return `a${hex(svc.name.length * 131 + svc.created / 60_000, 31)}-${((svc.created / 60_000) % 900000000) | 0}.${LAB_REGION}.elb.amazonaws.com`
 }
 
+/** The AWS Load Balancer Controller is installed and has its IAM role (IRSA): only then it can create load balancers */
+const lbController = (c: Cluster) => Object.values(c.helm).some((r) => r.chart === 'eks/aws-load-balancer-controller')
+const lbControllerWorks = (c: Cluster) => lbController(c) && c.serviceAccounts.includes('aws-load-balancer-controller')
+
+function ingressHost(ing: { name: string; created: number }) {
+  return `k8s-default-${ing.name.replace(/-/g, '')}-${hex(ing.created / 60_000 + 7, 10)}-${((ing.created / 60_000) % 900000000) | 0}.${LAB_REGION}.elb.amazonaws.com`
+}
+/** The ALB gets an address once the working controller has seen the Ingress (a little after both exist) */
+function ingressAddress(s: K8sState, c: Cluster, ing: { name: string; created: number }) {
+  if (c.kind !== 'eks' || !lbControllerWorks(c)) return ''
+  const since = Math.max(ing.created, ...Object.values(c.helm).map((r) => r.at ?? 0))
+  return s.clock - since >= START_MS ? ingressHost(ing) : ''
+}
+
 function lbReady(s: K8sState, svc: Service) {
   return s.clock - svc.created >= START_MS
 }
@@ -253,9 +367,10 @@ function externalIp(s: K8sState, c: Cluster, svc: Service) {
 
 function getPods(s: K8sState, c: Cluster, wide: boolean, system: boolean): SimLine[] {
   if (system) {
+    const lbc = lbControllerWorks(c) ? ['aws-load-balancer-controller-7d9f8c6b4-k2x8q', 'aws-load-balancer-controller-7d9f8c6b4-v5m3n'] : []
     const sys =
       c.kind === 'eks'
-        ? ['aws-node-7xk2p', 'aws-node-m4q9d', 'coredns-6b9575c64c-2hxlw', 'coredns-6b9575c64c-tq8vz', 'kube-proxy-5rj8n', 'kube-proxy-w2c6k']
+        ? [...lbc, 'aws-node-7xk2p', 'aws-node-m4q9d', 'coredns-6b9575c64c-2hxlw', 'coredns-6b9575c64c-tq8vz', 'kube-proxy-5rj8n', 'kube-proxy-w2c6k']
         : [
             'coredns-668d6bf9bc-4fz2l',
             'coredns-668d6bf9bc-r9x7k',
@@ -275,7 +390,7 @@ function getPods(s: K8sState, c: Cluster, wide: boolean, system: boolean): SimLi
     pad(head, ww),
     ...c.pods.map((p) => {
       const st = podStatus(s, p)
-      return pad([p.name, st === 'Running' ? '1/1' : '0/1', st, String(p.restarts), age(s.clock, p.created), ...(wide ? [st === 'ContainerCreating' ? '<none>' : p.ip, p.node] : [])], ww)
+      return pad([p.name, isReady(s, p) ? '1/1' : '0/1', st, String(p.restarts), age(s.clock, p.created), ...(wide ? [st === 'ContainerCreating' ? '<none>' : p.ip, p.node] : [])], ww)
     }),
   )
   recordReady(s, c)
@@ -284,6 +399,13 @@ function getPods(s: K8sState, c: Cluster, wide: boolean, system: boolean): SimLi
     const bad = c.pods.find((p) => ['ErrImagePull', 'ImagePullBackOff'].includes(podStatus(s, p)))
     lines.push(note(bad?.image === APP_IMAGE && c.kind === 'local' ? 'ecrLocal' : 'badImage', bad?.name))
   } else if (states.includes('ContainerCreating')) lines.push(note('containerCreating'))
+  else {
+    const unready = c.pods.find((p) => podStatus(s, p) === 'Running' && !isReady(s, p))
+    if (unready) {
+      s.events.push(`probe-fail-seen:${unready.owner}`)
+      lines.push(note('probeFail', unready.name))
+    }
+  }
   return lines
 }
 
@@ -388,6 +510,36 @@ function getCmd(s: K8sState, c: Cluster, w: string[]): SimLine[] {
             ...c.hpas.map((h) => pad([h, `Deployment/${h}`, 'cpu: <unknown>/50%', '2', '10', String(c.deployments.find((d) => d.name === h)?.replicas ?? 0)], [8, 18, 22, 9, 9])),
           )
         : out('No resources found in default namespace.')
+    case 'ingress':
+    case 'ingresses':
+    case 'ing': {
+      const jp = flag(w, '-o', '--output') ?? ''
+      const list = name ? c.ingresses.filter((x) => x.name === name) : c.ingresses
+      if (name && !list.length) return fail(`Error from server (NotFound): ingresses.networking.k8s.io "${name}" not found`)
+      if (name && jp.startsWith('jsonpath')) return out(ingressAddress(s, c, list[0]))
+      if (!list.length) return out('No resources found in default namespace.')
+      const addrs = list.map((x) => ingressAddress(s, c, x))
+      const w2 = [10, 7, 7, Math.max(10, ...addrs.map((a) => a.length + 3)), 7]
+      const lines = out(pad(['NAME', 'CLASS', 'HOSTS', 'ADDRESS', 'PORTS', 'AGE'], w2), ...list.map((x, i) => pad([x.name, 'alb', '*', addrs[i], '80', age(s.clock, x.created)], w2)))
+      if (addrs.every(Boolean)) {
+        s.events.push('ingress-address')
+        lines.push(note('ingressReady'))
+      } else lines.push(note(c.kind === 'eks' && lbController(c) ? (lbControllerWorks(c) ? 'ingressPending' : 'saMissing') : 'ingressNoController'))
+      return lines
+    }
+    case 'endpoints':
+    case 'ep': {
+      const list = name ? c.services.filter((v) => v.name === name) : c.services
+      if (name && !list.length) return fail(`Error from server (NotFound): endpoints "${name}" not found`)
+      return out(
+        pad(['NAME', 'ENDPOINTS', 'AGE'], [12, 44]),
+        ...list.map((v) => {
+          const ips = c.pods.filter((p) => p.owner === v.selector && isReady(s, p)).map((p) => `${p.ip}:${v.targetPort}`)
+          if (v.name === 'api' && ips.length) s.events.push('endpoints-ok:api')
+          return pad([v.name, ips.length ? ips.slice(0, 3).join(',') + (ips.length > 3 ? ` + ${ips.length - 3} more...` : '') : '<none>', age(s.clock, v.created)], [12, 44])
+        }),
+      )
+    }
     case 'namespaces':
     case 'ns':
       return out('NAME              STATUS   AGE', 'default           Active   3h', 'kube-node-lease   Active   3h', 'kube-public       Active   3h', 'kube-system       Active   3h')
@@ -451,6 +603,11 @@ function rolloutCmd(s: K8sState, c: Cluster, w: string[]): SimLine[] {
       s.clock += 120_000
       return [...out(`Waiting for deployment "${d.name}" rollout to finish: 1 out of ${d.replicas} new replicas have been updated...`), note('badImage', pods().find((p) => p.hash === d.hash)?.name)]
     }
+    if (!probeOk(d)) {
+      s.clock = Math.max(s.clock, ...pods().map((p) => p.created + START_MS))
+      s.events.push(`probe-fail-seen:${d.name}`)
+      return [...out(`Waiting for deployment "${d.name}" rollout to finish: 0 of ${d.replicas} updated replicas are available...`), note('probeFail', pods()[0]?.name)]
+    }
     const lines: SimLine[] = []
     if (pods().some((p) => !isReady(s, p))) {
       for (let i = 0; i < d.replicas; i++) lines.push(...out(`Waiting for deployment "${d.name}" rollout to finish: ${i} of ${d.replicas} updated replicas are available...`))
@@ -484,11 +641,61 @@ function rolloutCmd(s: K8sState, c: Cluster, w: string[]): SimLine[] {
   return fail(`error: unknown command "rollout ${action ?? ''}"`)
 }
 
-const FILE_OBJECTS: Record<string, 'deployment' | 'service'> = { 'deployment.yaml': 'deployment', 'service.yaml': 'service' }
+const FILE_OBJECTS: Record<string, 'deployment' | 'service' | 'ingress' | 'probe' | 'probeFix'> = {
+  'deployment.yaml': 'deployment',
+  'service.yaml': 'service',
+  'ingress.yaml': 'ingress',
+  'probes/api.yaml': 'probe',
+  'probes/api-fixed.yaml': 'probeFix',
+}
+/** "kubectl apply -f ." reads the top folder only, like kubectl without --recursive */
+const TOP_FILES = Object.keys(FILE_OBJECTS).filter((f) => !f.includes('/'))
+
+function applyIngress(s: K8sState, c: Cluster, remove: boolean): SimLine[] {
+  const ing = c.ingresses.find((x) => x.name === 'my-app')
+  if (remove) {
+    if (!ing) return fail('Error from server (NotFound): error when deleting "ingress.yaml": ingresses.networking.k8s.io "my-app" not found')
+    c.ingresses = c.ingresses.filter((x) => x !== ing)
+    return out('ingress.networking.k8s.io "my-app" deleted')
+  }
+  if (ing) return out('ingress.networking.k8s.io/my-app unchanged')
+  c.ingresses.push({ name: 'my-app', service: 'my-app', created: s.clock })
+  return [...out('ingress.networking.k8s.io/my-app created'), note(c.kind === 'eks' && lbController(c) ? (lbControllerWorks(c) ? 'ingressPending' : 'saMissing') : 'ingressNoController')]
+}
+
+function applyProbe(s: K8sState, c: Cluster, fixed: boolean, remove: boolean): SimLine[] {
+  const d = c.deployments.find((x) => x.name === 'api')
+  if (remove) {
+    if (!d) return fail('Error from server (NotFound): deployments.apps "api" not found')
+    c.deployments = c.deployments.filter((x) => x !== d)
+    c.pods = c.pods.filter((p) => p.owner !== 'api')
+    if (!fixed) c.services = c.services.filter((v) => v.name !== 'api')
+    return out('deployment.apps "api" deleted', ...(fixed ? [] : ['service "api" deleted']))
+  }
+  if (!d) {
+    if (fixed) return fail('Error from server (NotFound): deployments.apps "api" not found. Apply probes/api.yaml first')
+    const nd = createDeployment(s, c, 'api', 'nginx:1.28', 2)
+    nd.probe = '/healthz'
+    if (!c.services.some((v) => v.name === 'api')) createService(s, c, 'api', 'ClusterIP', 80, 80)
+    return out('deployment.apps/api created', 'service/api created')
+  }
+  const probe = fixed ? '/' : '/healthz'
+  if (d.probe === probe) return out('deployment.apps/api unchanged')
+  // a changed pod template means a new ReplicaSet and fresh pods
+  d.probe = probe
+  d.revision += 1
+  d.hash = suffix(d.revision * 29 + s.seq, 10)
+  d.history.push({ revision: d.revision, image: d.image, hash: d.hash })
+  c.pods = c.pods.filter((p) => p.owner !== 'api')
+  reconcile(s, c, d)
+  return [...out('deployment.apps/api configured'), ...(fixed ? [note('probeFixed')] : [])]
+}
 
 function applyFile(s: K8sState, c: Cluster, file: string, remove: boolean): SimLine[] {
   const kind = FILE_OBJECTS[file]
   if (!kind) return file in s.files ? fail(`error: ${file} is an eksctl config, use: eksctl create cluster -f ${file}`) : fail(`error: the path "${file}" does not exist`)
+  if (kind === 'ingress') return applyIngress(s, c, remove)
+  if (kind === 'probe' || kind === 'probeFix') return applyProbe(s, c, kind === 'probeFix', remove)
   if (kind === 'deployment') {
     const d = c.deployments.find((x) => x.name === 'my-app')
     if (remove) {
@@ -529,6 +736,7 @@ function respond(s: K8sState, c: Cluster, svc: Service, via: string): SimLine[] 
 function curl(s: K8sState, target: string | undefined): SimLine[] {
   if (!target) return fail('curl: try curl localhost:8080')
   const host = target.replace(/^https?:\/\//, '').replace(/\/.*$/, '')
+  if (!host) return fail('curl: (3) URL rejected: No host part in the URL')
   const local = host.match(/^(?:localhost|127\.0\.0\.1):(\d+)$/)
   if (local) {
     const f = s.forwards[local[1]]
@@ -539,6 +747,14 @@ function curl(s: K8sState, target: string | undefined): SimLine[] {
     return respond(s, c, svc, 'forward')
   }
   for (const c of Object.values(s.clusters)) {
+    const ing = host ? c.ingresses.find((x) => ingressAddress(s, c, x) === host) : undefined
+    if (ing) {
+      const svc = c.services.find((v) => v.name === ing.service)
+      if (!svc) return out('<html><head><title>503 Service Temporarily Unavailable</title></head></html>')
+      const r = respond(s, c, svc, 'lb')
+      if (r.some((l) => l.kind === 'out')) s.events.push(`curl-ingress:${ing.name}`)
+      return r
+    }
     const svc = c.services.find((v) => v.type === 'LoadBalancer' && c.kind === 'eks' && lbHost(v) === host)
     if (svc) return lbReady(s, svc) ? respond(s, c, svc, 'lb') : fail(`curl: (6) Could not resolve host: ${host}`)
   }
@@ -563,7 +779,7 @@ function kubectl(s: K8sState, w: string[]): SimLine[] {
         'Troubleshoot: describe, logs, port-forward',
         'Settings: apply -f, config',
         '',
-        'Also in this lab: eksctl create|get|delete cluster, aws eks update-kubeconfig, curl, echo <text> | base64 -d, clear',
+        'Also in this lab: eksctl create cluster|iamserviceaccount, helm, aws eks update-kubeconfig, curl, echo <text> | base64 -d, clear',
       )
     case 'version':
       return out(`Client Version: v1.36.2`, `Server Version: ${c.kind === 'eks' ? 'v1.36.2-eks-3a1f9c2' : 'v1.36.2'}`, '(simulated lab)')
@@ -618,7 +834,7 @@ function kubectl(s: K8sState, w: string[]): SimLine[] {
     case 'delete': {
       const given = rest.flatMap((x, i) => (x === '-f' || x === '--filename' ? [rest[i + 1]] : x.startsWith('--filename=') ? [x.slice(11)] : [])).filter(Boolean)
       if (given.length) {
-        const files = given.flatMap((f) => (f === '.' ? Object.keys(FILE_OBJECTS) : [f]))
+        const files = given.flatMap((f) => (f === '.' ? TOP_FILES : f === 'probes' || f === 'probes/' ? ['probes/api.yaml'] : [f]))
         return files.flatMap((f) => applyFile(s, c, f, sub === 'delete'))
       }
       const selector = flag(rest, '-l', '--selector')
@@ -662,6 +878,11 @@ function kubectl(s: K8sState, w: string[]): SimLine[] {
         c.services = c.services.filter((v) => v !== svc)
         if (c.kind === 'eks' && svc.type === 'LoadBalancer') s.events.push('eks-lb-svc-deleted')
         return out(`service "${name}" deleted`)
+      }
+      if (['ingress', 'ingresses', 'ing'].includes(kind)) {
+        if (!c.ingresses.some((x) => x.name === name)) return fail(`Error from server (NotFound): ingresses.networking.k8s.io "${name}" not found`)
+        c.ingresses = c.ingresses.filter((x) => x.name !== name)
+        return out(`ingress.networking.k8s.io "${name}" deleted`)
       }
       if (kind === 'secret' && c.secrets[name]) {
         delete c.secrets[name]
@@ -727,6 +948,7 @@ function kubectl(s: K8sState, w: string[]): SimLine[] {
       const p = matches.find((x) => x.name === name) ?? matches.find((x) => !isReady(s, x)) ?? matches[0]
       if (!p) return fail(`Error from server (NotFound): pods "${name ?? ''}" not found`)
       const st = podStatus(s, p)
+      const owner = c.deployments.find((x) => x.name === p.owner)
       const ev =
         st === 'Running'
           ? [
@@ -734,6 +956,7 @@ function kubectl(s: K8sState, w: string[]): SimLine[] {
               `  Normal  Pulled     Container image "${p.image}" pulled`,
               '  Normal  Created    Created container: web',
               '  Normal  Started    Started container web',
+              ...(probeOk(owner) ? [] : [`  Warning Unhealthy  Readiness probe failed: HTTP probe failed with statuscode: 404 (GET ${owner?.probe})`]),
             ]
           : st === 'ContainerCreating'
             ? [`  Normal  Scheduled  Successfully assigned default/${p.name} to ${p.node}`, `  Normal  Pulling    Pulling image "${p.image}"`]
@@ -762,7 +985,7 @@ function kubectl(s: K8sState, w: string[]): SimLine[] {
       const name = stripType(pos[0], 'pod', 'pods', 'deployment', 'deploy')
       const p = name ? (findPod(c, name) ?? c.pods.find((x) => x.owner === name && isReady(s, x))) : undefined
       if (!p) return fail(`error: pods "${name ?? ''}" not found`)
-      if (!isReady(s, p))
+      if (podStatus(s, p) !== 'Running')
         return fail(`Error from server (BadRequest): container "web" in pod "${p.name}" is waiting to start: ${podStatus(s, p) === 'ContainerCreating' ? 'ContainerCreating' : 'trying and failing to pull image'}`)
       if (p.image === APP_IMAGE) return out('Server listening on port 3000')
       return out('/docker-entrypoint.sh: Configuration complete; ready for start up', `${new Date(p.created + 90_000).toISOString().slice(0, 19).replace('T', ' ')} [notice] 1#1: start worker processes`)
@@ -777,6 +1000,14 @@ function kubectl(s: K8sState, w: string[]): SimLine[] {
 
 function eksctl(s: K8sState, w: string[]): SimLine[] {
   const [action, what] = w
+  if (action === 'create' && what === 'iamserviceaccount') return iamServiceAccount(s, w)
+  if (action === 'utils' && what === 'associate-iam-oidc-provider') {
+    const c = s.clusters[`eks-${flag(w, '--cluster')}`]
+    if (!c) return fail(`Error: No cluster found for name: ${flag(w, '--cluster') ?? ''}.`)
+    if (!w.includes('--approve')) return out('[ℹ]  (plan) would create IAM Open ID Connect provider for cluster', "[!]  no changes were applied, run again with '--approve' to apply the changes")
+    c.oidc = true
+    return out(`[ℹ]  will create IAM Open ID Connect provider for cluster "${c.name}" in "${LAB_REGION}"`, `[✔]  created IAM Open ID Connect provider for cluster "${c.name}" in "${LAB_REGION}"`)
+  }
   const fromFile = flag(w, '-f', '--config-file')
   const name = fromFile === 'cluster.yaml' ? 'sahaba' : flag(w, '--name', '-n')
   const key = `eks-${name}`
@@ -794,6 +1025,7 @@ function eksctl(s: K8sState, w: string[]): SimLine[] {
     if (s.clusters[key]) return fail(`Error: creating CloudFormation stack "eksctl-${name}-cluster": operation error CloudFormation: CreateStack, AlreadyExistsException: Stack [eksctl-${name}-cluster] already exists`)
     const nodes = Math.min(4, Math.max(1, Number(flag(w, '--nodes') ?? 2) || 2))
     const c = newCluster('eks', name)
+    c.oidc = fromFile === 'cluster.yaml' || w.includes('--with-oidc')
     c.nodes = c.nodes.slice(0, nodes).concat(nodes > 2 ? ['ip-192-168-33-118.ec2.internal', 'ip-192-168-90-7.ec2.internal'].slice(0, nodes - 2) : [])
     s.clusters[key] = c
     s.contexts[ctx] = key
@@ -811,6 +1043,7 @@ function eksctl(s: K8sState, w: string[]): SimLine[] {
         `[ℹ]  waiting for CloudFormation stack "eksctl-${name}-cluster"`,
         `[ℹ]  building managed nodegroup stack "eksctl-${name}-nodegroup-ng-1"`,
         `[ℹ]  waiting for the control plane to become ready`,
+        ...(c.oidc ? [`[ℹ]  created IAM Open ID Connect provider for cluster "${name}" in "${LAB_REGION}"`] : []),
         `[✔]  saved kubeconfig as "/home/learner/.kube/config"`,
         `[✔]  all EKS cluster resources for "${name}" have been created`,
         `[ℹ]  nodegroup "ng-1" has ${nodes} node(s)`,
@@ -822,12 +1055,12 @@ function eksctl(s: K8sState, w: string[]): SimLine[] {
   if (action === 'delete') {
     const c = s.clusters[key]
     if (!c) return fail(`Error: unable to describe cluster control plane: operation error EKS: DescribeCluster, ResourceNotFoundException: No cluster found for name: ${name}.`)
-    const orphan = c.services.some((v) => v.type === 'LoadBalancer')
+    const orphan = c.services.some((v) => v.type === 'LoadBalancer') || c.ingresses.length > 0
     delete s.clusters[key]
     for (const k of Object.keys(s.contexts)) if (s.contexts[k] === key) delete s.contexts[k]
     for (const p of Object.keys(s.forwards)) if (s.forwards[p].cluster === key) delete s.forwards[p]
     if (!s.contexts[s.context]) s.context = LOCAL
-    s.events.push('eks-deleted')
+    s.events.push('eks-deleted', ...(orphan ? [] : ['eks-deleted-clean']))
     return [
       ...out(
         `[ℹ]  deleting EKS cluster "${name}"`,
@@ -841,6 +1074,82 @@ function eksctl(s: K8sState, w: string[]): SimLine[] {
     ]
   }
   return fail(`Error: unknown command "${action ?? ''}" for "eksctl"`)
+}
+
+function iamServiceAccount(s: K8sState, w: string[]): SimLine[] {
+  const clusterName = flag(w, '--cluster')
+  const c = s.clusters[`eks-${clusterName}`]
+  if (!c) return fail(`Error: unable to describe cluster control plane: ResourceNotFoundException: No cluster found for name: ${clusterName ?? ''}.`)
+  if (!c.oidc) return [...fail('Error: unable to create iamserviceaccount(s) without IAM OIDC provider enabled'), note('noOidc')]
+  const sa = flag(w, '--name')
+  const ns = flag(w, '--namespace') ?? 'default'
+  if (!sa || !flag(w, '--attach-policy-arn') || !w.includes('--approve')) return fail('Error: --name, --attach-policy-arn and --approve are required in this lab')
+  if (!c.serviceAccounts.includes(sa)) c.serviceAccounts.push(sa)
+  s.events.push('sa-created')
+  return [
+    ...out(
+      `[ℹ]  1 iamserviceaccount (${ns}/${sa}) was included (based on the include/exclude rules)`,
+      `[ℹ]  building iamserviceaccount stack "eksctl-${clusterName}-addon-iamserviceaccount-${ns}-${sa}"`,
+      `[ℹ]  deploying stack "eksctl-${clusterName}-addon-iamserviceaccount-${ns}-${sa}"`,
+      `[ℹ]  created serviceaccount "${ns}/${sa}"`,
+    ),
+    note('saCreated'),
+  ]
+}
+
+const CHARTS: Record<string, { repo: string; notes: string }> = { 'eks/aws-load-balancer-controller': { repo: 'eks', notes: 'AWS Load Balancer controller installed!' } }
+
+function helm(s: K8sState, w: string[]): SimLine[] {
+  const c = cluster(s)
+  const ns = flag(w, '-n', '--namespace') ?? 'default'
+  const pos = w.filter((x, i) => !x.startsWith('-') && !['-n', '--namespace', '--set'].includes(w[i - 1]))
+  const [sub, a1, a2, a3] = pos
+  if (sub === 'version') return out('version.BuildInfo{Version:"v3.19.0"} (simulated lab)')
+  if (sub === 'repo') {
+    if (a1 === 'add') {
+      if (a2 !== 'eks' || a3 !== 'https://aws.github.io/eks-charts') return fail('Error: in this lab add the official EKS charts: helm repo add eks https://aws.github.io/eks-charts')
+      if (!s.helmRepos.includes('eks')) s.helmRepos.push('eks')
+      return [...out('"eks" has been added to your repositories'), note('helmRepo')]
+    }
+    if (a1 === 'update')
+      return s.helmRepos.length
+        ? out('Hang tight while we grab the latest from your chart repositories...', '...Successfully got an update from the "eks" chart repository', 'Update Complete. ⎈Happy Helming!⎈')
+        : fail('Error: no repositories found. You must add one before updating')
+    if (a1 === 'list') return s.helmRepos.length ? out('NAME  URL', 'eks   https://aws.github.io/eks-charts') : fail('Error: no repositories to show')
+    return fail('Error: in this lab: helm repo add | update | list')
+  }
+  if (sub === 'install' || sub === 'upgrade') {
+    const [release, chart] = [a1, a2]
+    if (!release || !chart) return fail(`Error: "helm ${sub}" requires 2 arguments: RELEASE CHART`)
+    const def = CHARTS[chart]
+    if (!def || !s.helmRepos.includes(def.repo)) return fail(`Error: INSTALLATION FAILED: repo ${chart.split('/')[0]} not found`)
+    if (c.kind !== 'eks') return fail('Error: INSTALLATION FAILED: this chart runs on Amazon EKS. Switch to your EKS cluster first')
+    const values = w.flatMap((x, i) => (w[i - 1] === '--set' ? [x] : []))
+    if (!values.some((v) => v.startsWith('clusterName=')))
+      return fail('Error: INSTALLATION FAILED: execution error at (aws-load-balancer-controller/templates/deployment.yaml): Chart cannot be installed without a valid clusterName!')
+    const prev = c.helm[release]
+    if (sub === 'install' && prev) return fail('Error: INSTALLATION FAILED: cannot re-use a name that is still in use')
+    if (sub === 'upgrade' && !prev) return fail(`Error: UPGRADE FAILED: "${release}" has no deployed releases`)
+    const revision = (prev?.revision ?? 0) + 1
+    c.helm[release] = { chart, namespace: ns, revision, values, at: prev?.at ?? s.clock }
+    s.events.push(`lbc-installed:${c.kind}`)
+    const sa = c.serviceAccounts.includes('aws-load-balancer-controller')
+    return [
+      ...out(`NAME: ${release}`, `LAST DEPLOYED: ${new Date(s.clock).toUTCString()}`, `NAMESPACE: ${ns}`, 'STATUS: deployed', `REVISION: ${revision}`, 'TEST SUITE: None', 'NOTES:', def.notes),
+      note(sa ? 'lbcInstalled' : 'saMissing'),
+    ]
+  }
+  if (sub === 'list' || sub === 'ls') {
+    const all = w.includes('-A') || w.includes('--all-namespaces')
+    const rs = Object.entries(c.helm).filter(([, r]) => all || r.namespace === ns)
+    return out(pad(['NAME', 'NAMESPACE', 'REVISION', 'STATUS', 'CHART'], [30, 13, 10, 10]), ...rs.map(([n, r]) => pad([n, r.namespace, String(r.revision), 'deployed', r.chart.split('/')[1]], [30, 13, 10, 10])))
+  }
+  if (sub === 'uninstall' || sub === 'delete') {
+    if (!a1 || !c.helm[a1]) return fail(`Error: uninstall: Release not loaded: ${a1 ?? ''}: release: not found`)
+    delete c.helm[a1]
+    return out(`release "${a1}" uninstalled`)
+  }
+  return fail('Error: in this lab helm supports: repo add|update|list, install, upgrade, list, uninstall')
 }
 
 function awsEks(s: K8sState, w: string[]): SimLine[] {
@@ -886,7 +1195,7 @@ export function runK8s(s: K8sState, line: string): SimLine[] | 'clear' {
     }
     return [note('pipeOnly')]
   }
-  const sub = line.match(/\$\((kubectl get (?:svc|service) [^)]*)\)/)
+  const sub = line.match(/\$\((kubectl get (?:svc|service|ingress|ing) [^)]*)\)/)
   if (sub) {
     // Command substitution, only for reading a service address: curl http://$(kubectl get svc NAME -o jsonpath=...)
     const inner = kubectl(s, tokenize(sub[1]).slice(1))
@@ -918,6 +1227,7 @@ export function runK8s(s: K8sState, line: string): SimLine[] | 'clear' {
   }
   if (cmd === 'aws') return awsEks(s, words)
   if (cmd === 'k' || cmd === 'kubectl') return kubectl(s, args)
+  if (cmd === 'helm') return helm(s, args)
   if (cmd === 'help') return kubectl(s, ['help'])
   if (cmd === 'docker') return [note('notKubectl', 'docker')]
   return [note('notKubectl', cmd)]
@@ -968,6 +1278,16 @@ export const K8S_MISSIONS = [
         (e) => e === 'pods-ready:web:local',
       ),
   },
+  {
+    id: 'probes',
+    group: 'ops',
+    check: (s: K8sState) =>
+      after(
+        s,
+        (e) => e === 'probe-fail-seen:api',
+        (e) => e === 'endpoints-ok:api',
+      ),
+  },
   { id: 'secret', group: 'ops', check: (s: K8sState) => ['secret-created', 'secret-yaml', 'base64-decoded'].every((e) => s.events.includes(e)) },
   {
     id: 'eksCluster',
@@ -980,6 +1300,8 @@ export const K8S_MISSIONS = [
       ),
   },
   { id: 'eksDeploy', group: 'eks', check: (s: K8sState) => s.events.includes('curl-ok:my-app:eks') },
+  { id: 'lbController', group: 'eks', check: (s: K8sState) => s.events.includes('sa-created') && s.events.includes('lbc-installed:eks') },
+  { id: 'ingress', group: 'eks', check: (s: K8sState) => s.events.includes('curl-ingress:my-app') },
   {
     id: 'eksCleanup',
     group: 'eks',
@@ -987,7 +1309,7 @@ export const K8S_MISSIONS = [
       after(
         s,
         (e) => e === 'eks-lb-svc-deleted',
-        (e) => e === 'eks-deleted',
+        (e) => e === 'eks-deleted-clean',
       ),
   },
 ] as const
@@ -996,5 +1318,6 @@ export type K8sMissionId = (typeof K8S_MISSIONS)[number]['id']
 
 /** Brings a state saved by an older version of the lab up to date. */
 export function restoreK8sState(s: K8sState): K8sState {
-  return { ...s, files: { ...K8S_FILES, ...s.files } }
+  const clusters = Object.fromEntries(Object.entries(s.clusters ?? {}).map(([k, c]) => [k, Object.assign({ helm: {}, serviceAccounts: [], ingresses: [], oidc: false }, c) as Cluster]))
+  return { ...s, clusters, helmRepos: s.helmRepos ?? [], files: { ...K8S_FILES, ...s.files } }
 }

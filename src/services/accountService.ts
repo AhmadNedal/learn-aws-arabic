@@ -7,7 +7,7 @@ export interface AccountUser {
   createdAt: number
 }
 
-export type SyncKind = 'profile' | 'learning' | 'architectures'
+export type SyncKind = 'profile' | 'learning' | 'architectures' | 'labs'
 export interface SyncDoc {
   data: Record<string, unknown>
   updatedAt: number

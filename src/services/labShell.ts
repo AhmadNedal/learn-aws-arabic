@@ -76,3 +76,17 @@ export function pad(cols: string[], widths: number[]) {
 export function jsonLines(value: unknown): string[] {
   return JSON.stringify(value, null, 4).split('\n')
 }
+
+/** Drops punctuation that belongs to the Arabic sentence around a run, but keeps an ellipsis and balanced brackets. */
+export function trimRun(raw: string) {
+  let run = raw.trimEnd()
+  const count = (c: string) => run.split(c).length - 1
+  for (;;) {
+    const last = run.at(-1)
+    const sentenceStop = (last === '.' || last === ',') && !run.endsWith('...')
+    const openBracket = last === '(' || last === '،' || last === ':' || last === ';'
+    const strayClose = last === ')' && count('(') < count(')')
+    if (!sentenceStop && !openBracket && !strayClose) return run
+    run = run.slice(0, -1).trimEnd()
+  }
+}

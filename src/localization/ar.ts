@@ -576,6 +576,11 @@ export const ar = {
       awsUnknown: (cmd: string) => `الأمر ${cmd} مش مدعوم بهالمختبر. المدعوم: aws sts وaws ecr وaws ecs وaws logs tail.`,
     },
   },
+  labChrome: {
+    paneMissions: 'المهام',
+    paneTerminal: 'الطرفية',
+    currentMission: 'المهمة الحالية',
+  },
   k8sLab: {
     title: 'مختبر Kubernetes',
     subtitle: 'طرفية kubectl تجريبية داخل المتصفح: أنشئ Deployments وServices، وجرّب الإصلاح الذاتي والتوسّع والتحديث والرجوع، وبعدين اعمل عنقود Amazon EKS وانشر عليه. كل شيء هنا محاكاة تعليمية على حساب AWS وهمي، فما بيشتغل أي أمر فعلياً ولا في أي تكلفة.',
@@ -624,6 +629,11 @@ export const ar = {
         task: 'حدّث لصورة فيها غلطة (nginx:1.99 مش موجودة). لاحظ إن النسخ القديمة بتضل شغالة، وبعدين ارجع للنسخة السابقة.',
         hints: ['kubectl set image deployment/web nginx=nginx:1.99', 'kubectl get pods', 'kubectl rollout undo deployment/web', 'kubectl rollout status deployment/web'],
       },
+      probes: {
+        title: 'فحص الجاهزية',
+        task: 'طبّق probes/api.yaml وشوف كيف الـ Pods شغالة بس مش جاهزة، والـ Service ما إله عناوين. اعرف السبب، وبعدين طبّق الملف المصلّح، وتأكد إن الـ Endpoints صار فيها عناوين.',
+        hints: ['kubectl apply -f probes/api.yaml', 'kubectl rollout status deployment/api', 'kubectl get endpoints api', 'kubectl apply -f probes/api-fixed.yaml', 'kubectl rollout status deployment/api', 'kubectl get endpoints api'],
+      },
       secret: {
         title: 'الأسرار مش مشفّرة',
         task: 'اعمل Secret فيه كلمة مرور، واعرضه بصيغة YAML، وفكّ القيمة بأمر base64 حتى تشوف بعينك إنها مرمّزة بس.',
@@ -632,7 +642,7 @@ export const ar = {
       eksCluster: {
         title: 'اعمل عنقود EKS',
         task: 'اعمل عنقود EKS بعقدتين بأداة eksctl. لاحظ إن kubectl تحوّل تلقائياً للعنقود الجديد، وشوف عقده.',
-        hints: ['cat cluster.yaml', 'eksctl create cluster --name sahaba --region us-east-1 --nodes 2', 'kubectl config current-context', 'kubectl get nodes'],
+        hints: ['cat cluster.yaml', 'eksctl create cluster --name sahaba --region us-east-1 --nodes 2 --with-oidc', 'kubectl config current-context', 'kubectl get nodes'],
       },
       eksDeploy: {
         title: 'انشر تطبيقك على EKS',
@@ -644,10 +654,26 @@ export const ar = {
           "curl http://$(kubectl get svc my-app -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')",
         ],
       },
+      lbController: {
+        title: 'ثبّت AWS Load Balancer Controller',
+        task: 'على عنقود EKS: اعمل حساب خدمة مربوط بدور IAM، وبعدين ثبّت الـ Controller بـ Helm من مستودع EKS الرسمي. جرّب تثبّته قبل حساب الخدمة وشوف شو بيصير.',
+        hints: [
+          'eksctl create iamserviceaccount --cluster sahaba --namespace kube-system --name aws-load-balancer-controller --attach-policy-arn arn:aws:iam::123456789012:policy/AWSLoadBalancerControllerIAMPolicy --approve',
+          'helm repo add eks https://aws.github.io/eks-charts',
+          'helm repo update',
+          'helm install aws-load-balancer-controller eks/aws-load-balancer-controller -n kube-system --set clusterName=sahaba --set serviceAccount.create=false --set serviceAccount.name=aws-load-balancer-controller',
+          'kubectl get pods -n kube-system',
+        ],
+      },
+      ingress: {
+        title: 'موازن ALB بـ Ingress',
+        task: 'اقرأ ingress.yaml وطبّقه. استنّى لحد ما ياخذ عنوان موازن ALB، وبعدين جرّب التطبيق من عنوانه.',
+        hints: ['cat ingress.yaml', 'kubectl apply -f ingress.yaml', 'kubectl get ingress', "curl http://$(kubectl get ingress my-app -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')"],
+      },
       eksCleanup: {
         title: 'نظّف بالترتيب الصحيح',
-        task: 'احذف أولاً الخدمة اللي إلها EXTERNAL-IP حتى ينحذف موازن الحمل، وبعدين احذف العنقود. لو عكست الترتيب ممكن يضل موازن الحمل شغّال وتدفع عليه.',
-        hints: ['kubectl get svc --all-namespaces', 'kubectl delete svc my-app', 'eksctl delete cluster --name sahaba'],
+        task: 'احذف أولاً الـ Ingress والخدمة اللي إلها EXTERNAL-IP حتى تنحذف موازنات الحمل، وبعدين احذف العنقود. لو عكست الترتيب ممكن يضل موازن حمل شغّال وتدفع عليه.',
+        hints: ['kubectl get svc --all-namespaces', 'kubectl delete ingress my-app', 'kubectl delete svc my-app', 'eksctl delete cluster --name sahaba'],
       },
     },
     notes: {
@@ -675,6 +701,16 @@ export const ar = {
       notKubectl: (cmd: string) => `${cmd} مش من أوامر هالمختبر. الطرفية بتفهم kubectl وeksctl وaws eks، وكمان ls وcat وcurl. أوامر Docker مكانها مختبر Docker.`,
       unknown: (cmd: string) => `الأمر ${cmd} مش مدعوم بهالمختبر. اكتب help لتشوف الأوامر المتاحة.`,
       pipeOnly: () => 'بهالمختبر الأنبوب (|) مدعوم لفك Base64 بس، مثلاً: echo c2VjcmV0MTIz | base64 -d',
+      probeFail: (pod: string) => `الـ Pod ${pod} شغّال (Running) بس مش جاهز (0/1)، لأن فحص الجاهزية فاشل. الـ Service ما بيبعتله طلبات لحد ما ينجح الفحص. شوف السبب بأمر kubectl describe pod ${pod}`,
+      probeFixed: () => 'صلّحت مسار الفحص، فانعملت Pods جديدة. استنّى لحد ما تجهز، وبعدين اعرض الـ Endpoints ولازم تشوف فيها عناوين الـ Pods.',
+      helmRepo: () => 'انضاف مستودع مخططات EKS الرسمي. Helm هو مدير الحزم لـ Kubernetes: المخطط (Chart) بيجمع كل ملفات YAML لبرنامج كامل، وبتثبّته وبتحدّثه بأمر واحد.',
+      lbcInstalled: () => 'انثبّت AWS Load Balancer Controller، ومعه دور IAM خاص فيه. هسا أي Ingress بتعمله بيتحوّل لموازن حمل ALB على AWS.',
+      saMissing: () => 'الـ Controller مش قادر يعمل موازنات حمل، لأنه حساب الخدمة aws-load-balancer-controller المربوط بدور IAM مش موجود. اعمله بأمر eksctl create iamserviceaccount، وبدونه ما رح ينعمل أي موازن.',
+      noOidc: () => 'العنقود انعمل بدون مزوّد OIDC، وهو اللي بيسمح للـ Pods تاخذ أدوار IAM. فعّله بأمر eksctl utils associate-iam-oidc-provider --cluster sahaba --approve، أو من البداية بالخيار ‎--with-oidc.',
+      saCreated: () => 'انعمل حساب خدمة (ServiceAccount) مربوط بدور IAM. الـ Pods اللي بتستخدمه بتاخذ صلاحيات مؤقتة من AWS، بدون أي مفاتيح جوّا الحاوية.',
+      ingressPending: () => 'الـ Controller شاف الـ Ingress وعم يجهّز موازن ALB، وهالشي بياخذ دقايق بالحقيقة. اعرض الـ Ingress مرة ثانية بعد شوي.',
+      ingressNoController: () => 'الـ Ingress انعمل، بس ما في Controller بيتعامل معه، فما رح ياخذ عنوان. على EKS ثبّت AWS Load Balancer Controller أولاً.',
+      ingressReady: () => 'صار للـ Ingress عنوان موازن ALB. ميزة الـ Ingress إنه موازن واحد بيقدر يوزّع على أكثر من خدمة حسب المسار أو اسم النطاق، بدل موازن لكل خدمة.',
     },
   },
   challenges: {

@@ -8,6 +8,8 @@ import { defineConfig, devices } from '@playwright/test'
  */
 export default defineConfig({
   testDir: './e2e',
+  // the lab tests have their own config (playwright.labs.config.ts) and need no backend
+  testIgnore: 'labs.spec.ts',
   timeout: 120_000,
   fullyParallel: false,
   workers: 1,

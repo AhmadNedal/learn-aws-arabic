@@ -36,6 +36,7 @@ export const STORAGE_KEYS = {
   user: 'sahaba:user',
   learning: 'sahaba:learning',
   architecture: 'sahaba:architecture',
+  labs: 'sahaba:labs',
 } as const
 
 /** تصدير كل البيانات كملف JSON واحد */
@@ -61,6 +62,9 @@ export function importAllData(json: string): boolean {
   }
 }
 
+/** Keys of older versions that may still hold data (the first lab version kept one key per lab) */
+const LEGACY_KEYS = ['sahaba:docker-lab', 'sahaba:k8s-lab']
+
 export function clearAllData() {
-  for (const key of Object.values(STORAGE_KEYS)) safeLocalStorage.removeItem(key)
+  for (const key of [...Object.values(STORAGE_KEYS), ...LEGACY_KEYS]) safeLocalStorage.removeItem(key)
 }

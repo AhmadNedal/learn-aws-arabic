@@ -97,9 +97,9 @@ describe('Kubernetes lab simulator', () => {
     expect(done(s)).toContain('eksCluster')
 
     expect(text(run(s, 'aws eks update-kubeconfig --region us-east-1 --name sahaba'))).toContain('Added new context arn:aws:eks:us-east-1:123456789012:cluster/sahaba')
-    run(s, 'kubectl apply -f .')
+    run(s, 'kubectl apply -f deployment.yaml -f service.yaml')
     const lb = "curl http://$(kubectl get svc my-app -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')"
-    expect(text(run(s, lb))).toContain('Could not resolve host')
+    expect(text(run(s, lb))).toContain('No host part')
     run(s, 'kubectl get pods')
     expect(text(run(s, 'kubectl get svc'))).toContain('.elb.amazonaws.com')
     expect(text(run(s, lb))).toContain('"env":"production"')
@@ -115,6 +115,47 @@ describe('Kubernetes lab simulator', () => {
     const s = initialK8sState()
     run(s, 'eksctl create cluster --name sahaba')
     run(s, 'kubectl apply -f service.yaml')
+    expect(text(run(s, 'eksctl delete cluster --name sahaba'))).toContain('note:lbOrphan')
+    expect(done(s)).not.toContain('eksCleanup')
+  })
+
+  it('keeps pods out of the service until the readiness probe passes', () => {
+    const s = initialK8sState()
+    run(s, 'kubectl apply -f probes/api.yaml')
+    expect(text(run(s, 'kubectl rollout status deployment/api'))).toContain('0 of 2 updated replicas are available')
+    expect(text(run(s, 'kubectl get pods'))).toMatch(/api-\S+\s+0\/1\s+Running/)
+    expect(text(run(s, 'kubectl get endpoints api'))).toContain('<none>')
+    expect(text(run(s, 'kubectl describe pod api'))).toContain('Readiness probe failed: HTTP probe failed with statuscode: 404')
+    run(s, 'kubectl apply -f probes/api-fixed.yaml')
+    run(s, 'kubectl rollout status deployment/api')
+    expect(text(run(s, 'kubectl get endpoints api'))).toMatch(/10\.244\.\d+\.\d+:80/)
+    expect(done(s)).toContain('probes')
+  })
+
+  it('needs OIDC and an IAM service account before the load balancer controller can serve an Ingress', () => {
+    const s = initialK8sState()
+    run(s, 'eksctl create cluster --name sahaba')
+    run(s, 'kubectl apply -f deployment.yaml -f service.yaml')
+    const sa =
+      'eksctl create iamserviceaccount --cluster sahaba --namespace kube-system --name aws-load-balancer-controller --attach-policy-arn arn:aws:iam::123456789012:policy/AWSLoadBalancerControllerIAMPolicy --approve'
+    expect(text(run(s, sa))).toContain('without IAM OIDC provider enabled')
+    run(s, 'eksctl utils associate-iam-oidc-provider --cluster sahaba --approve')
+    run(s, 'helm repo add eks https://aws.github.io/eks-charts')
+    const install =
+      'helm install aws-load-balancer-controller eks/aws-load-balancer-controller -n kube-system --set clusterName=sahaba --set serviceAccount.create=false --set serviceAccount.name=aws-load-balancer-controller'
+    expect(text(run(s, install))).toContain('note:saMissing')
+    run(s, 'kubectl apply -f ingress.yaml')
+    run(s, 'kubectl get pods')
+    run(s, 'kubectl get pods')
+    expect(text(run(s, 'kubectl get ingress'))).toContain('note:saMissing')
+    expect(text(run(s, sa))).toContain('created serviceaccount "kube-system/aws-load-balancer-controller"')
+    expect(text(run(s, 'helm list -n kube-system'))).toContain('aws-load-balancer-controller')
+    run(s, 'kubectl get pods')
+    run(s, 'kubectl get pods')
+    expect(text(run(s, 'kubectl get ingress'))).toMatch(/k8s-default-myapp-\w+-\d+\.us-east-1\.elb\.amazonaws\.com/)
+    expect(text(run(s, "curl http://$(kubectl get ingress my-app -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')"))).toContain('"env":"production"')
+    expect(done(s)).toEqual(expect.arrayContaining(['lbController', 'ingress']))
+    run(s, 'kubectl delete svc my-app')
     expect(text(run(s, 'eksctl delete cluster --name sahaba'))).toContain('note:lbOrphan')
     expect(done(s)).not.toContain('eksCleanup')
   })
