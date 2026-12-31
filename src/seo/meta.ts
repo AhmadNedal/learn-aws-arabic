@@ -343,6 +343,17 @@ export function seoFor(rawPath: string): SeoMeta {
         crumbs: [HOME, { name: 'تحدّي اليوم', path: '/daily' }],
         priority: 0.7,
       })
+    case 'docker-lab':
+      if (parts.length > 1) break
+      return page(
+        '/docker-lab',
+        title('مختبر Docker بالعربي: جرّب الحاويات بالمتصفح'),
+        'طرفية Docker تعليمية داخل المتصفح بمهام موجّهة: شغّل حاويات، واربط المنافذ، وابنِ صورتك من Dockerfile، وشوف الكاش، وشغّل تطبيقاً مع قاعدة بيانات بـ Docker Compose، بدون أي تثبيت.',
+        {
+          crumbs: [HOME, { name: 'المسارات التعليمية', path: '/paths' }, { name: 'مختبر Docker', path: '/docker-lab' }],
+          priority: 0.7,
+        },
+      )
     case 'templates':
       if (parts.length > 1) break
       return page(
@@ -392,5 +403,6 @@ export function publicPaths(): string[] {
     '/interviews',
     ...interviews.map((q) => `/interviews/${q.id}`),
     '/templates',
+    '/docker-lab',
   ]
 }

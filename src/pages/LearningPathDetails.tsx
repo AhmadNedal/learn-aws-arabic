@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useLocation, useParams } from 'react-router'
-import { ArrowLeft, ArrowRight, BookOpen, Check, ChevronDown, Clock, GraduationCap, Lightbulb, Trophy, Workflow } from 'lucide-react'
-import type { Lesson, LessonType } from '@/types'
+import { ArrowLeft, ArrowRight, BookOpen, Check, ChevronDown, Clock, FlaskConical, GraduationCap, Lightbulb, Trophy, Workflow } from 'lucide-react'
+import type { Lesson, LessonBlock, LessonType } from '@/types'
 import { pathById } from '@/data/learningPaths'
 import { challengeById } from '@/data/challenges'
 import { serviceById } from '@/data/awsServices'
@@ -13,13 +13,41 @@ import { pathProgress } from '@/utils/personalize'
 import { t } from '@/localization'
 import { cn } from '@/utils/cn'
 
-const typeIcon: Record<LessonType, typeof BookOpen> = { concept: Lightbulb, service: BookOpen, practice: Workflow, challenge: Trophy }
+const typeIcon: Record<LessonType, typeof BookOpen> = { concept: Lightbulb, service: BookOpen, practice: Workflow, challenge: Trophy, lab: FlaskConical }
 
 function lessonLink(l: Lesson) {
   if (l.serviceId) return `/services/${l.serviceId}`
   if (l.templateId) return `/builder?template=${l.templateId}`
   if (l.challengeId) return `/challenges/${l.challengeId}`
+  if (l.labGroup) return `/docker-lab?group=${l.labGroup}`
   return null
+}
+
+/** Rich lesson content: paragraphs, code samples (always left to right) and tips */
+function LessonBody({ blocks }: { blocks: LessonBlock[] }) {
+  return (
+    <div className="mt-3 space-y-3">
+      {blocks.map((b, i) =>
+        b.kind === 'text' ? (
+          <p key={i} className="text-[0.92rem] leading-loose text-fg/90">
+            {b.text}
+          </p>
+        ) : b.kind === 'tip' ? (
+          <div key={i} className="flex gap-2 rounded-xl border border-aws/30 bg-aws-soft/40 p-3 text-[0.88rem] leading-relaxed text-fg/90">
+            <Lightbulb className="mt-0.5 size-4 shrink-0 text-aws" />
+            <span>{b.text}</span>
+          </div>
+        ) : (
+          <figure key={i} className="overflow-hidden rounded-xl border border-line bg-[#0b0e14]">
+            {b.caption && <figcaption className="border-b border-line px-3 py-1.5 text-xs text-muted">{b.caption}</figcaption>}
+            <pre dir="ltr" className="overflow-x-auto px-4 py-3 text-start font-mono text-[0.8rem] leading-relaxed text-fg">
+              <code>{b.code}</code>
+            </pre>
+          </figure>
+        ),
+      )}
+    </div>
+  )
 }
 
 export default function LearningPathDetails() {
@@ -122,7 +150,7 @@ export default function LearningPathDetails() {
                               <span>{t.common.minutesCount(l.minutes)}</span>
                             </div>
                           </div>
-                          {l.summary ? (
+                          {l.summary || l.body ? (
                             <button onClick={() => setExpanded(open ? null : l.id)} className="flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs text-accent hover:bg-accent-soft" aria-expanded={open}>
                               {t.paths.openLesson}
                               <ChevronDown className={cn('size-3.5 transition-transform', open && 'rotate-180')} />
@@ -136,9 +164,12 @@ export default function LearningPathDetails() {
                             )
                           )}
                         </div>
-                        {open && l.summary && (
+                        {open && (l.summary || l.body) && (
                           <div className="px-5 pb-5">
-                            <div className="rounded-xl border border-line bg-bg-2 p-4 text-[0.92rem] leading-loose text-fg/90">{l.summary}</div>
+                            <div className="rounded-xl border border-line bg-bg-2 p-4 text-[0.92rem] leading-loose text-fg/90">
+                              {l.summary}
+                              {l.body && <LessonBody blocks={l.body} />}
+                            </div>
                             {!isDone && (
                               <button onClick={() => toggle(path.id, l.id)} className="mt-3 inline-flex items-center gap-1.5 text-sm text-success hover:underline">
                                 <Check className="size-4" />

@@ -38,6 +38,7 @@ const ExamDetails = lazy(() => import('@/pages/ExamDetails'))
 const ExamRunner = lazy(() => import('@/pages/ExamRunner'))
 const ExamResult = lazy(() => import('@/pages/ExamResult'))
 const Glossary = lazy(() => import('@/pages/Glossary'))
+const DockerLab = lazy(() => import('@/pages/DockerLab'))
 const CloudLayout = lazy(() => import('@/pages/cloud/CloudLayout'))
 const CloudHome = lazy(() => import('@/pages/cloud/CloudHome'))
 const CloudConnect = lazy(() => import('@/pages/cloud/CloudConnect'))
@@ -156,6 +157,7 @@ const router = createBrowserRouter([
           { path: 'exams', element: page(<Exams />) },
           { path: 'exams/:examId', element: page(<ExamDetails />) },
           { path: 'glossary', element: page(<Glossary />) },
+          { path: 'docker-lab', element: page(<DockerLab />) },
           { path: 'daily', element: page(<Daily />) },
           {
             // Cloud Intelligence: requires a signed-in account (checked inside CloudLayout)

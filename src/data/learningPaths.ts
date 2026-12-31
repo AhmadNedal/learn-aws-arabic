@@ -1,5 +1,6 @@
 import type { LearningPath, Lesson } from '@/types'
 import { serviceById } from './awsServices'
+import { dockerPath } from './dockerPath'
 
 const svc = (id: string, minutes = 15, title?: string): Lesson => ({
   id: `svc-${id}`,
@@ -214,6 +215,7 @@ export const learningPaths: LearningPath[] = [
       { id: 'do-m4', title: 'التطبيق العملي', lessons: [practice('containers', 'تطبيق باستخدام الحاويات')] },
     ],
   },
+  dockerPath,
 ]
 
 export const pathById: Record<string, LearningPath> = Object.fromEntries(learningPaths.map((p) => [p.id, p]))

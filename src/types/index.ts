@@ -267,7 +267,10 @@ export interface Challenge {
 
 /* --------------------------- المسارات التعليمية --------------------------- */
 
-export type LessonType = 'concept' | 'service' | 'practice' | 'challenge'
+export type LessonType = 'concept' | 'service' | 'practice' | 'challenge' | 'lab'
+
+/** A block of rich lesson content: a paragraph, a code sample (shown left to right) or a highlighted tip */
+export type LessonBlock = { kind: 'text'; text: string } | { kind: 'code'; code: string; caption?: string } | { kind: 'tip'; text: string }
 
 export interface Lesson {
   id: string
@@ -279,6 +282,10 @@ export interface Lesson {
   templateId?: string
   challengeId?: string
   summary?: string
+  /** Rich content shown under the summary when the lesson is opened */
+  body?: LessonBlock[]
+  /** Mission group of the Docker lab that a lab lesson opens */
+  labGroup?: 'first' | 'build' | 'data'
 }
 
 export interface LearningModule {
