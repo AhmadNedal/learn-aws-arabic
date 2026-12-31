@@ -2,12 +2,41 @@
  * A small Docker simulator for the Docker lab. It parses a command line and answers in the shape the real Docker CLI
  * prints, against an in-memory state (images, containers, volumes, networks and a tiny project folder). It never runs
  * anything. Output text is English, like the real CLI; learner-facing explanations are returned as `note` keys that the
- * page maps to Arabic strings in src/localization/ar.ts.
+ * page maps to Arabic strings in src/localization/ar.ts. The `aws` commands (ECR, ECS on Fargate) live in dockerAwsSim.ts.
  */
+import { hex, pad, tokenize, type SimLine as Line } from './labShell'
+import { TASKDEF_JSON, awsCmd, ecrLoginPipeline, ecrPush, initialAwsState, parseEcrRef, type AwsState } from './dockerAwsSim'
 
-export type NoteKey = 'attached' | 'noPort' | 'postgresPassword' | 'cacheUsed' | 'cacheMissed' | 'pushLater' | 'execShell' | 'edited' | 'unknown' | 'notDocker' | 'defaultNetwork'
+export { tokenize }
 
-export type SimLine = { kind: 'out' | 'err'; text: string } | { kind: 'note'; key: NoteKey; arg?: string }
+export type NoteKey =
+  | 'attached'
+  | 'noPort'
+  | 'postgresPassword'
+  | 'cacheUsed'
+  | 'cacheMissed'
+  | 'tagForEcr'
+  | 'execShell'
+  | 'edited'
+  | 'unknown'
+  | 'notDocker'
+  | 'defaultNetwork'
+  | 'pipeOnly'
+  | 'ecrLogin'
+  | 'ecrNoAuth'
+  | 'ecrRepo'
+  | 'ecrPushed'
+  | 'taskDef'
+  | 'launchType'
+  | 'tasksPending'
+  | 'tasksRunning'
+  | 'pullFailed'
+  | 'noLogs'
+  | 'tempCreds'
+  | 'noLongKeys'
+  | 'awsUnknown'
+
+export type SimLine = Line<NoteKey>
 
 export interface DImage {
   repo: string
@@ -45,6 +74,8 @@ export interface DockerState {
   seq: number
   /** What the learner has done, used by the lab missions. */
   events: string[]
+  /** The simulated AWS account used by the "Docker on AWS" missions. */
+  aws: AwsState
 }
 
 export const PROJECT_FILES: Record<string, string> = {
@@ -85,6 +116,7 @@ const port = process.env.PORT || 3000
 app.get('/', (req, res) => res.json({ message: 'Hello from Docker', env: process.env.APP_ENV || 'dev' }))
 
 app.listen(port, () => console.log(\`Server listening on port \${port}\`))`,
+  'taskdef.json': TASKDEF_JSON,
   'compose.yaml': `services:
   web:
     build: .
@@ -174,36 +206,36 @@ const HELP = [
   '  volume      Manage volumes (create, ls, rm)',
   '  network     Manage networks (create, ls)',
   '  compose     Run multi-container apps (up -d, ps, down)',
+  '  login       Log in to a registry (see the Amazon ECR missions)',
   '',
+  'AWS (simulated): aws sts get-caller-identity, aws ecr ..., aws ecs ..., aws logs tail',
   'Lab helpers: ls, cat <file>, edit server.js, curl localhost:<port>, clear',
 ]
 
 export function initialDockerState(): DockerState {
-  return { images: [], containers: [], volumes: [], networks: ['bridge', 'host', 'none'], files: { ...PROJECT_FILES }, dirty: [], lastBuild: null, clock: 1_767_000_000_000, seq: 0, events: [] }
+  return {
+    images: [],
+    containers: [],
+    volumes: [],
+    networks: ['bridge', 'host', 'none'],
+    files: { ...PROJECT_FILES },
+    dirty: [],
+    lastBuild: null,
+    clock: 1_767_000_000_000,
+    seq: 0,
+    events: [],
+    aws: initialAwsState(),
+  }
 }
 
-/** Splits a command line into words, keeping quoted parts together. */
-export function tokenize(line: string): string[] {
-  const words: string[] = []
-  const re = /"([^"]*)"|'([^']*)'|(\S+)/g
-  let m: RegExpExecArray | null
-  while ((m = re.exec(line))) words.push(m[1] ?? m[2] ?? m[3])
-  return words
+/** Brings a state saved by an older version of the lab up to date (new project files, the AWS account). */
+export function restoreDockerState(s: DockerState): DockerState {
+  return { ...s, files: { ...PROJECT_FILES, ...s.files }, aws: s.aws ?? initialAwsState() }
 }
 
 const out = (...text: string[]): SimLine[] => text.map((t) => ({ kind: 'out', text: t }))
 const fail = (text: string): SimLine[] => [{ kind: 'err', text }]
 const note = (key: NoteKey, arg?: string): SimLine => ({ kind: 'note', key, arg })
-
-function hex(seed: number, len: number) {
-  let x = (seed * 2654435761) >>> 0
-  let s = ''
-  while (s.length < len) {
-    x = (x * 1103515245 + 12345) >>> 0
-    s += x.toString(16).padStart(8, '0')
-  }
-  return s.slice(0, len)
-}
 
 const ADJ = ['brave', 'calm', 'eager', 'happy', 'jolly', 'kind', 'lucid', 'quirky', 'sharp', 'zen']
 const NOUN = ['turing', 'hopper', 'lovelace', 'khwarizmi', 'ibnsina', 'curie', 'tesla', 'haytham', 'babbage', 'ritchie']
@@ -225,10 +257,6 @@ function findContainer(s: DockerState, ref: string) {
 function ago(now: number, then: number) {
   const m = Math.max(1, Math.round((now - then) / 60000))
   return m < 60 ? `${m} minute${m > 1 ? 's' : ''} ago` : `${Math.round(m / 60)} hours ago`
-}
-
-function pad(cols: string[], widths: number[]) {
-  return cols.map((c, i) => (i < cols.length - 1 ? c.padEnd(widths[i]) : c)).join('')
 }
 
 function pullLines(s: DockerState, ref: string): SimLine[] | null {
@@ -545,6 +573,12 @@ function composeCmd(s: DockerState, words: string[]): SimLine[] {
 
 /** Runs one command line against the state. The state is changed in place; the caller re-renders. */
 export function runDocker(s: DockerState, line: string): SimLine[] | 'clear' {
+  if (line.includes('|')) {
+    const parts = line.split('|')
+    if (parts.length !== 2) return [note('pipeOnly')]
+    s.clock += 60_000
+    return ecrLoginPipeline(s, tokenize(parts[0].trim()), tokenize(parts[1].trim()))
+  }
   const words = tokenize(line.trim())
   if (!words.length) return []
   s.clock += 60_000
@@ -570,6 +604,7 @@ export function runDocker(s: DockerState, line: string): SimLine[] | 'clear' {
       s,
       args.find((a) => !a.startsWith('-')),
     )
+  if (cmd === 'aws') return awsCmd(s, words)
   if (cmd !== 'docker') return [note('notDocker', cmd)]
 
   const [sub, ...rest] = args
@@ -695,10 +730,15 @@ export function runDocker(s: DockerState, line: string): SimLine[] | 'clear' {
       s.events.push('tag')
       return []
     }
-    case 'push':
+    case 'push': {
       if (!rest[0]) return fail('"docker push" requires exactly 1 argument.')
-      if (!findImage(s, rest[0])) return fail(`An image does not exist locally with the tag: ${rest[0]}`)
-      return [note('pushLater')]
+      const img = findImage(s, rest[0])
+      if (!img) return fail(`An image does not exist locally with the tag: ${rest[0]}`)
+      if (parseEcrRef(rest[0])) return ecrPush(s, rest[0], img)
+      return [...out(`The push refers to repository [docker.io/library/${normalizeRef(rest[0]).repo}]`), ...fail('denied: requested access to the resource is denied'), note('tagForEcr')]
+    }
+    case 'login':
+      return [note('pipeOnly')]
     case 'volume':
       if (rest[0] === 'create' && rest[1]) {
         if (!s.volumes.includes(rest[1])) s.volumes.push(rest[1])
@@ -738,6 +778,21 @@ export const DOCKER_MISSIONS = [
   { id: 'cache', group: 'build', check: (s: DockerState) => s.events.includes('edit:server.js') && s.events.includes('build-cached') },
   { id: 'database', group: 'data', check: (s: DockerState) => s.containers.some((c) => c.image.startsWith('postgres') && c.status === 'running' && c.mounts.length > 0) },
   { id: 'compose', group: 'data', check: (s: DockerState) => s.events.includes('compose-up') && s.events.some((e) => e.startsWith('curl:my-app-web:')) },
+  { id: 'ecrPush', group: 'aws', check: (s: DockerState) => s.events.includes('ecr-push') },
+  { id: 'fargate', group: 'aws', check: (s: DockerState) => s.events.some((e) => /^ecs-running:[1-9]/.test(e)) && s.events.includes('logs-tail') },
+  {
+    id: 'scale',
+    group: 'aws',
+    check: (s: DockerState) => {
+      const at = s.events.findIndex((e) => e.startsWith('ecs-scaled:'))
+      return at >= 0 && s.events.slice(at).some((e) => /^ecs-running:([3-9]|\d\d)/.test(e))
+    },
+  },
+  {
+    id: 'awsCleanup',
+    group: 'aws',
+    check: (s: DockerState) => s.events.includes('ecs-delete-service') && !s.aws.services.length && !s.aws.clusters.length && !Object.keys(s.aws.repos).length,
+  },
 ] as const
 
 export type MissionId = (typeof DOCKER_MISSIONS)[number]['id']

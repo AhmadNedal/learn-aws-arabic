@@ -348,9 +348,20 @@ export function seoFor(rawPath: string): SeoMeta {
       return page(
         '/docker-lab',
         title('مختبر Docker بالعربي: جرّب الحاويات بالمتصفح'),
-        'طرفية Docker تعليمية داخل المتصفح بمهام موجّهة: شغّل حاويات، واربط المنافذ، وابنِ صورتك من Dockerfile، وشوف الكاش، وشغّل تطبيقاً مع قاعدة بيانات بـ Docker Compose، بدون أي تثبيت.',
+        'طرفية Docker تعليمية داخل المتصفح بمهام موجّهة: شغّل حاويات، وابنِ صورتك من Dockerfile، وشغّل تطبيقاً مع قاعدة بيانات بـ Docker Compose، وارفع الصورة لـ Amazon ECR وشغّلها على ECS وFargate، بدون أي تثبيت.',
         {
           crumbs: [HOME, { name: 'المسارات التعليمية', path: '/paths' }, { name: 'مختبر Docker', path: '/docker-lab' }],
+          priority: 0.7,
+        },
+      )
+    case 'k8s-lab':
+      if (parts.length > 1) break
+      return page(
+        '/k8s-lab',
+        title('مختبر Kubernetes بالعربي: kubectl وAmazon EKS بالمتصفح'),
+        'طرفية Kubernetes تعليمية داخل المتصفح بمهام موجّهة: أنشئ Deployment وService، وجرّب الإصلاح الذاتي والتوسّع والتحديث والرجوع عن نسخة خربانة، وبعدين اعمل عنقود Amazon EKS وانشر عليه ونظّف وراك، بدون أي تثبيت أو تكلفة.',
+        {
+          crumbs: [HOME, { name: 'المسارات التعليمية', path: '/paths' }, { name: 'مختبر Kubernetes', path: '/k8s-lab' }],
           priority: 0.7,
         },
       )
@@ -404,5 +415,6 @@ export function publicPaths(): string[] {
     ...interviews.map((q) => `/interviews/${q.id}`),
     '/templates',
     '/docker-lab',
+    '/k8s-lab',
   ]
 }

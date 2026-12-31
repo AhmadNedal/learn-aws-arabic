@@ -3,7 +3,7 @@ import type { LearningPath, Lesson, LessonBlock } from '@/types'
 /**
  * The Docker track: containers from zero, with rich lessons (text, code samples and tips) and hands-on missions in the
  * Docker lab (/docker-lab). Lesson text is Arabic content shown to learners; code samples stay in English.
- * Part two (Docker on AWS: ECR, ECS and Fargate) builds on this path.
+ * The last module takes the same image to AWS: Amazon ECR, Amazon ECS and AWS Fargate. The Kubernetes path continues from here.
  */
 
 const text = (t: string): LessonBlock => ({ kind: 'text', text: t })
@@ -11,15 +11,15 @@ const code = (c: string, caption?: string): LessonBlock => ({ kind: 'code', code
 const tip = (t: string): LessonBlock => ({ kind: 'tip', text: t })
 
 const lesson = (id: string, title: string, minutes: number, summary: string, body: LessonBlock[]): Lesson => ({ id, title, type: 'concept', minutes, summary, body })
-const lab = (id: string, title: string, minutes: number, labGroup: Lesson['labGroup']): Lesson => ({ id, title, type: 'lab', minutes, labGroup })
+const lab = (id: string, title: string, minutes: number, group: string): Lesson => ({ id, title, type: 'lab', minutes, lab: { route: '/docker-lab', group } })
 
 export const dockerPath: LearningPath = {
   id: 'docker',
   title: 'تعلّم Docker من الصفر',
   description:
-    'افهم الحاويات خطوة خطوة: ليش بنستخدمها، وكيف تشغّل حاوية، وتكتب Dockerfile لتطبيقك، وتحفظ البيانات، وتشغّل تطبيقاً كاملاً بأمر واحد عبر Docker Compose. كل وحدة معها مهام عملية في مختبر Docker داخل المنصة، بدون ما تثبّت أي شيء.',
+    'افهم الحاويات خطوة خطوة: ليش بنستخدمها، وكيف تشغّل حاوية، وتكتب Dockerfile لتطبيقك، وتحفظ البيانات، وتشغّل تطبيقاً كاملاً بأمر واحد عبر Docker Compose. وبالآخر بتاخذ نفس الصورة لـ AWS: بترفعها لـ Amazon ECR وبتشغّلها على ECS وFargate. كل وحدة معها مهام عملية في مختبر Docker داخل المنصة، بدون ما تثبّت أي شيء.',
   difficulty: 'beginner',
-  hours: 4,
+  hours: 6,
   tags: ['devops', 'fundamentals'],
   services: ['docker', 'ecr', 'ecs', 'fargate'],
   challenges: [],
@@ -47,7 +47,7 @@ export const dockerPath: LearningPath = {
           10,
           'الصورة (Image) قالب جاهز للقراءة فقط فيه كل ملفات التطبيق وبيئته، والحاوية (Container) هي نسخة شغالة من هالصورة. من صورة وحدة بتقدر تشغّل حاويات كثيرة، تماماً مثل وصفة وحدة بتطبخ منها أكثر من طبخة.',
           [
-            text('الصور بتنحفظ في سجلات (Registries). أشهرها Docker Hub، ومنه بتنزل الصور الرسمية مثل nginx وnode وpostgres. وعلى AWS في سجل خاص اسمه Amazon ECR رح نستخدمه بالجزء الثاني.'),
+            text('الصور بتنحفظ في سجلات (Registries). أشهرها Docker Hub، ومنه بتنزل الصور الرسمية مثل nginx وnode وpostgres. وعلى AWS في سجل خاص اسمه Amazon ECR رح نستخدمه بآخر المسار.'),
             text('اسم الصورة بيتكوّن من اسم المستودع ووسم (Tag) بيحدد النسخة. إذا ما كتبت الوسم، Docker بيفترض latest.'),
             code('nginx              # same as nginx:latest\nnginx:alpine       # a smaller variant\nnode:22-alpine     # Node.js 22 on Alpine Linux\npostgres:17        # PostgreSQL 17', 'أمثلة على أسماء الصور'),
             tip('في الإنتاج لا تعتمد على latest، لأنها بتتغير مع الوقت. حدّد نسخة واضحة حتى يكون كل تشغيل مثل اللي قبله.'),
@@ -182,18 +182,100 @@ export const dockerPath: LearningPath = {
     },
     {
       id: 'dk-m5',
-      title: 'الخطوة الجاية: Docker على AWS',
+      title: 'Docker على AWS: ECR وECS وFargate',
       lessons: [
         lesson(
           'dk-next-aws',
-          'من جهازك إلى AWS',
+          'من جهازك إلى AWS: الصورة الكاملة',
           10,
-          'الصورة اللي بنيتها بتشتغل بنفس الشكل على AWS. المسار المعتاد: ترفع الصورة إلى سجل خاص في Amazon ECR، وبعدين تشغّلها على Amazon ECS، ومع Fargate ما بتدير ولا خادم، أو على Amazon EKS إذا فريقك بيستخدم Kubernetes.',
+          'الصورة اللي بنيتها على جهازك بتشتغل بنفس الشكل على AWS. المسار المعتاد خطوتين: ترفع الصورة لسجل خاص في Amazon ECR، وبعدين خدمة تشغيل بتسحبها من هناك وبتشغّلها وبتراقبها.',
           [
-            text('بالجزء الثاني من هالمسار رح نطبّق هالخطوات عملياً: ننشئ سجل ECR ونرفع له الصورة، ونعرّف المهمة (Task Definition)، ونشغّلها كخدمة خلف موازن حمل، ونقرأ سجلاتها في CloudWatch.'),
-            tip('قبل الجزء الثاني، افتح نموذج «تطبيق باستخدام الحاويات» في المصمم، وشوف كيف بتتركب ECR وECS وFargate مع بعض.'),
+            text('أهم خيارات التشغيل على AWS:'),
+            text('• Amazon ECS: خدمة AWS لإدارة الحاويات. بتحكيلها «بدي 3 نسخ من هالصورة شغالة دايماً» وهي بتشغّلها، وبتبدّل أي نسخة بتوقف، وبتربطها مع موازن الحمل.'),
+            text('• AWS Fargate: طريقة تشغيل مع ECS (ومع EKS كمان) بدون ما تدير أي خادم. بتحدد المعالج والذاكرة لكل مهمة، وAWS بيتكفّل بالباقي.'),
+            text('• Amazon EKS: نسخة Kubernetes مُدارة من AWS، للفرق اللي بتستخدم Kubernetes. إلها مسار خاص بعد هالمسار.'),
+            text('• AWS Lambda: كمان بتقبل صور الحاويات، وبتناسب المهام القصيرة اللي بتشتغل عند حدوث حدث، مش الخوادم اللي بتضل شغالة.'),
+            tip('إذا قرأت عن AWS App Runner بشروحات قديمة: AWS أوقفت قبوله لعملاء جدد من 30 أبريل 2026، وبتنصح بدله بـ ECS Express Mode اللي رح نحكي عنه بهالوحدة.'),
           ],
         ),
+        lesson(
+          'dk-ecr',
+          'Amazon ECR: سجل صورك الخاص',
+          15,
+          'Amazon ECR سجل صور خاص داخل حسابك. بتعمل فيه مستودعاً (Repository) لكل تطبيق، وبترفع له الصور بنفس أوامر Docker اللي بتعرفها، والوصول إله بيتحكم فيه IAM بدل كلمة مرور خاصة بالسجل.',
+          [
+            text('عنوان أي مستودع بيتكوّن من رقم حسابك والمنطقة واسم المستودع. وقبل الرفع لازم تسمّي الصورة بهالعنوان بأمر docker tag، لأن Docker بيعرف وين يرفع من اسم الصورة نفسه.'),
+            code(
+              'aws ecr create-repository --repository-name my-app \\\n  --image-scanning-configuration scanOnPush=true\n\n# Log Docker in with a temporary token (valid for 12 hours)\naws ecr get-login-password --region us-east-1 | docker login \\\n  --username AWS --password-stdin 123456789012.dkr.ecr.us-east-1.amazonaws.com\n\ndocker tag my-app:latest 123456789012.dkr.ecr.us-east-1.amazonaws.com/my-app:latest\ndocker push 123456789012.dkr.ecr.us-east-1.amazonaws.com/my-app:latest',
+              'إنشاء مستودع ورفع صورة (الرقم 123456789012 حساب مثال)',
+            ),
+            text('رمز تسجيل الدخول بيصلح 12 ساعة بس، وبيعتمد على صلاحيات IAM للمستخدم أو الدور اللي طلبه. هيك ما في كلمة مرور دائمة للسجل ممكن تتسرب.'),
+            text(
+              'خيارات مهمة بالمستودع: الفحص عند الرفع (Scan on push) بيدوّر على ثغرات معروفة بالمكتبات جوّا الصورة، ومنع تغيير الوسوم (Tag immutability) بيمنع إنك ترفع صورة مختلفة بنفس الوسم، وسياسات دورة الحياة (Lifecycle policies) بتحذف الصور القديمة تلقائياً حتى ما تدفع على تخزين ما بتحتاجه.',
+            ),
+            tip('في خطوط النشر (مثل GitHub Actions) لا تحط مفاتيح AWS دائمة كأسرار. استخدم OIDC مع دور IAM، فبياخذ خط النشر صلاحيات مؤقتة لكل تشغيل.'),
+          ],
+        ),
+        lesson(
+          'dk-ecs',
+          'Amazon ECS: العنقود والمهمة والخدمة',
+          20,
+          'ECS إله أربع كلمات لازم تعرفها: العنقود (Cluster) تجميع منطقي لتطبيقاتك، وتعريف المهمة (Task Definition) هو وصفة التشغيل، والمهمة (Task) نسخة شغالة من الوصفة، والخدمة (Service) بتضمن إنه عدد معيّن من المهام يضل شغّال دايماً.',
+          [
+            text(
+              'تعريف المهمة ملف JSON فيه: الصورة، والمعالج والذاكرة، والمنافذ، ومتغيرات البيئة، ووين تروح السجلات، والأدوار. وكل ما تسجّله من جديد بيعمل نسخة (Revision) جديدة برقم أعلى، فبتقدر ترجع لنسخة قديمة بسهولة.',
+            ),
+            code(
+              '{\n  "family": "my-app",\n  "networkMode": "awsvpc",\n  "requiresCompatibilities": ["FARGATE"],\n  "cpu": "256",\n  "memory": "512",\n  "executionRoleArn": "arn:aws:iam::123456789012:role/ecsTaskExecutionRole",\n  "containerDefinitions": [{\n    "name": "web",\n    "image": "123456789012.dkr.ecr.us-east-1.amazonaws.com/my-app:latest",\n    "portMappings": [{ "containerPort": 3000 }],\n    "logConfiguration": { "logDriver": "awslogs", "options": { "awslogs-group": "/ecs/my-app", "awslogs-region": "us-east-1", "awslogs-stream-prefix": "ecs" } }\n  }]\n}',
+              'تعريف مهمة مختصر',
+            ),
+            text(
+              'في دورين بيختلطوا على الناس: دور تنفيذ المهمة (Task execution role) هو اللي بيستخدمه ECS نفسه حتى يسحب الصورة من ECR، ويكتب السجلات في CloudWatch، ويقرأ الأسرار. أما دور المهمة (Task role) فهو صلاحيات كود تطبيقك، مثلاً لو تطبيقك بيقرأ من S3.',
+            ),
+            tip('لا تحط كلمات المرور في environment داخل تعريف المهمة. استخدم الحقل secrets وخلّيه يشير لـ Secrets Manager أو Parameter Store، وECS بيمررها للحاوية وقت التشغيل.'),
+          ],
+        ),
+        lesson(
+          'dk-fargate',
+          'التشغيل على Fargate خلف موازن حمل',
+          20,
+          'مع Fargate ما في خوادم تديرها: كل مهمة بتاخذ واجهة شبكة خاصة فيها وعنوان IP من الـ VPC (وضع الشبكة awsvpc)، وإلها مجموعة أمان (Security Group) خاصة. والخدمة بتسجّل المهام تلقائياً خلف موازن الحمل.',
+          [
+            code(
+              'aws ecs create-cluster --cluster-name sahaba\naws ecs register-task-definition --cli-input-json file://taskdef.json\naws ecs create-service --cluster sahaba --service-name web \\\n  --task-definition my-app --desired-count 2 --launch-type FARGATE \\\n  --network-configuration "awsvpcConfiguration={subnets=[subnet-a,subnet-b],securityGroups=[sg-app],assignPublicIp=DISABLED}"',
+              'تشغيل خدمة فيها مهمتين',
+            ),
+            text(
+              'الشكل المعتاد للإنتاج: موازن حمل Application Load Balancer في شبكات فرعية عامة، والمهام في شبكات فرعية خاصة موزّعة على منطقتي توافر أو أكثر، وبدون عناوين عامة. المهام بتسحب الصور من ECR عن طريق NAT Gateway أو نقاط اتصال VPC (VPC Endpoints).',
+            ),
+            text(
+              'التوسّع التلقائي (Service Auto Scaling) بيزيد عدد المهام أو بيقلّله حسب استهلاك المعالج أو عدد الطلبات على موازن الحمل. ووقت النشر، ECS بيبدّل المهام القديمة بجديدة تدريجياً، ومع قاطع دائرة النشر (Deployment circuit breaker) بيرجع تلقائياً للنسخة السابقة إذا النسخة الجديدة فشلت.',
+            ),
+            tip('Fargate بتتحاسب عليه بالثانية حسب المعالج والذاكرة، بحد أدنى دقيقة لكل مهمة، من لحظة ما تبدأ تنزيل الصورة لحد ما توقف المهمة. وللشغل اللي بيتحمّل الانقطاع في Fargate Spot أرخص بكثير.'),
+          ],
+        ),
+        lesson(
+          'dk-ecs-express',
+          'أسرع طريق: ECS Express Mode',
+          10,
+          'ECS Express Mode طريقة مختصرة لنشر تطبيقات الويب والـ APIs على Fargate: بتعطيه الصورة ودورين (دور تنفيذ المهمة ودور البنية التحتية)، وهو بيجهّز الباقي.',
+          [
+            text('بيجهّز تلقائياً: خدمة ECS على Fargate، ورابط خاص للتطبيق، وموازن حمل مع شهادة HTTPS، وسياسات توسّع تلقائي، ومراقبة، وإعدادات الشبكة.'),
+            text('ما في رسوم إضافية على Express Mode نفسه: بتدفع بس على الموارد اللي بيستخدمها، مثل Fargate وموازن الحمل وسجلات CloudWatch ونقل البيانات.'),
+            tip(
+              'بداية ممتازة لمشروع جديد. ولما تحتاج تحكّم أكثر (شبكات خاصة، عدة حاويات بالمهمة، إعدادات نشر متقدمة)، بتبني الموارد بنفسك مثل ما عملنا بهالوحدة، والأفضل بأداة بنية تحتية ككود مثل CloudFormation أو CDK أو Terraform.',
+            ),
+          ],
+        ),
+        lab('dk-lab-aws', 'مختبر: ارفع على ECR وشغّل على Fargate', 25, 'aws'),
+        lesson('dk-aws-choose', 'أي خدمة أختار لحاوياتي؟', 10, 'ما في جواب واحد لكل المشاريع. اختار حسب نوع الشغل وخبرة فريقك وقدّيش بدك تتحكم بالتفاصيل.', [
+          text('• مهام قصيرة بتشتغل عند حدث (رفع ملف، رسالة، طلب API قليل الاستخدام): Lambda، حتى لو الكود جوّا صورة حاوية.'),
+          text('• تطبيق ويب أو API شغّال دايماً وما بدك تدير خوادم: ECS على Fargate، أو Express Mode كبداية سريعة.'),
+          text('• حمل كبير وثابت، أو بتحتاج GPU أو نوع خادم معيّن: ECS على EC2، وبتتحكم بالخوادم وتكلفتها.'),
+          text('• فريقك بيستخدم Kubernetes أو بدك نفس الأدوات بأكثر من مكان: Amazon EKS.'),
+          text('• موقع أو تطبيق صغير وبسيط بسعر ثابت: حاويات Amazon Lightsail.'),
+          tip('أهم عادة على AWS: نظّف وراك. أي خدمة أو موازن حمل أو مستودع تجريبي بتضل شغالة، بتضل تتحاسب عليها. احذفها أول ما تخلّص تجربتك.'),
+        ]),
         { id: 'tpl-containers', title: 'افتح نموذج الحاويات على AWS في المصمم', type: 'practice', minutes: 15, templateId: 'containers' },
       ],
     },

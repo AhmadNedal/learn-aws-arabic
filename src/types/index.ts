@@ -284,8 +284,8 @@ export interface Lesson {
   summary?: string
   /** Rich content shown under the summary when the lesson is opened */
   body?: LessonBlock[]
-  /** Mission group of the Docker lab that a lab lesson opens */
-  labGroup?: 'first' | 'build' | 'data'
+  /** The terminal lab and mission group that a lab lesson opens */
+  lab?: { route: '/docker-lab' | '/k8s-lab'; group: string }
 }
 
 export interface LearningModule {

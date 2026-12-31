@@ -19,7 +19,7 @@ function lessonLink(l: Lesson) {
   if (l.serviceId) return `/services/${l.serviceId}`
   if (l.templateId) return `/builder?template=${l.templateId}`
   if (l.challengeId) return `/challenges/${l.challengeId}`
-  if (l.labGroup) return `/docker-lab?group=${l.labGroup}`
+  if (l.lab) return `${l.lab.route}?group=${l.lab.group}`
   return null
 }
 

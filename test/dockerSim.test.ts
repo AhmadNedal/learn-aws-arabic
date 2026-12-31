@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { DOCKER_MISSIONS, initialDockerState, runDocker, type DockerState, type SimLine } from '../src/services/dockerSim.ts'
+import { DOCKER_MISSIONS, initialDockerState, restoreDockerState, runDocker, type DockerState, type SimLine } from '../src/services/dockerSim.ts'
+import { ECR_REGISTRY } from '../src/services/labShell.ts'
 
 const run = (s: DockerState, line: string) => {
   const r = runDocker(s, line)
@@ -81,6 +82,73 @@ describe('Docker lab simulator', () => {
     expect(done(s)).toContain('compose')
     run(s, 'docker compose down')
     expect(s.containers.filter((c) => c.name.startsWith('my-app-'))).toHaveLength(0)
+  })
+
+  it('pushes to ECR only after creating the repository and logging in', () => {
+    const s = initialDockerState()
+    const uri = `${ECR_REGISTRY}/my-app:latest`
+    run(s, 'docker build -t my-app .')
+    run(s, `docker tag my-app:latest ${uri}`)
+    expect(text(run(s, `docker push ${uri}`))).toContain('no basic auth credentials')
+    expect(text(run(s, `aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin ${ECR_REGISTRY}`))).toContain('Login Succeeded')
+    expect(text(run(s, `docker push ${uri}`))).toContain("The repository with name 'my-app' does not exist")
+    expect(text(run(s, 'aws ecr create-repository --repository-name my-app'))).toContain(`"repositoryUri": "${ECR_REGISTRY}/my-app"`)
+    const pushed = text(run(s, `docker push ${uri}`))
+    expect(pushed).toContain('latest: digest: sha256:')
+    expect(text(run(s, `docker push ${uri}`))).not.toContain(': Pushed')
+    expect(text(run(s, 'docker push my-app'))).toContain('note:tagForEcr')
+    expect(done(s)).toContain('ecrPush')
+  })
+
+  it('runs a Fargate service, fails while the image is missing, then scales and cleans up', () => {
+    const s = initialDockerState()
+    run(s, 'aws ecs create-cluster --cluster-name sahaba')
+    run(s, 'aws ecs register-task-definition --cli-input-json file://taskdef.json')
+    const base = 'aws ecs create-service --cluster sahaba --service-name web --task-definition my-app --desired-count 2'
+    expect(text(run(s, base))).toContain('launch_type EC2')
+    expect(text(run(s, `${base} --launch-type FARGATE`))).toContain('Network Configuration must be provided')
+    run(s, `${base} --launch-type FARGATE --network-configuration "awsvpcConfiguration={subnets=[subnet-1],assignPublicIp=ENABLED}"`)
+    expect(text(run(s, 'aws ecs describe-services --cluster sahaba --services web'))).toContain('CannotPullContainerError')
+
+    run(s, 'docker build -t my-app .')
+    run(s, `docker tag my-app ${ECR_REGISTRY}/my-app:latest`)
+    run(s, `aws ecr get-login-password | docker login --username AWS --password-stdin ${ECR_REGISTRY}`)
+    run(s, 'aws ecr create-repository --repository-name my-app')
+    run(s, `docker push ${ECR_REGISTRY}/my-app:latest`)
+    const describe = () => text(run(s, 'aws ecs describe-services --cluster sahaba --services web'))
+    describe()
+    expect(describe()).toContain('"runningCount": 2')
+    expect(text(run(s, 'aws logs tail /ecs/my-app'))).toContain('Server listening on port 3000')
+    expect(done(s)).toContain('fargate')
+
+    run(s, 'aws ecs update-service --cluster sahaba --service web --desired-count 4')
+    expect(describe()).toContain('"pendingCount": 2')
+    expect(describe()).toContain('"runningCount": 4')
+    expect(done(s)).toContain('scale')
+
+    expect(text(run(s, 'aws ecs delete-cluster --cluster sahaba'))).toContain('ClusterContainsServicesException')
+    expect(text(run(s, 'aws ecs delete-service --cluster sahaba --service web'))).toContain('scaled above 0')
+    run(s, 'aws ecs delete-service --cluster sahaba --service web --force')
+    run(s, 'aws ecs delete-cluster --cluster sahaba')
+    expect(text(run(s, 'aws ecr delete-repository --repository-name my-app'))).toContain('RepositoryNotEmptyException')
+    run(s, 'aws ecr delete-repository --repository-name my-app --force')
+    expect(done(s)).toContain('awsCleanup')
+  })
+
+  it('only supports the ECR login pipe and keeps credentials temporary', () => {
+    const s = initialDockerState()
+    expect(text(run(s, 'docker ps | grep web'))).toContain('note:pipeOnly')
+    expect(text(run(s, 'aws configure'))).toContain('note:noLongKeys')
+    expect(text(run(s, 'aws sts get-caller-identity'))).toContain('assumed-role')
+  })
+
+  it('upgrades a state saved before the AWS missions existed', () => {
+    const old = initialDockerState() as Partial<DockerState>
+    delete old.aws
+    delete old.files!['taskdef.json']
+    const s = restoreDockerState(old as DockerState)
+    expect(s.aws.repos).toEqual({})
+    expect(s.files['taskdef.json']).toContain('"family": "my-app"')
   })
 
   it('explains unknown commands instead of failing silently', () => {
