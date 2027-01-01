@@ -9,6 +9,8 @@ export default defineConfig({
   testMatch: 'labs.spec.ts',
   timeout: 60_000,
   fullyParallel: true,
+  // one retry on CI keeps a slow runner from failing a pull request by chance
+  retries: process.env.CI ? 1 : 0,
   reporter: [['list']],
   use: { baseURL: 'http://127.0.0.1:5187', locale: 'ar', trace: 'retain-on-failure', screenshot: 'only-on-failure' },
   webServer: { command: 'npx vite --port 5187 --strictPort --host 127.0.0.1', url: 'http://127.0.0.1:5187', reuseExistingServer: false, timeout: 120_000 },

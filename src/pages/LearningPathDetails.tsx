@@ -3,6 +3,7 @@ import { Link, useLocation, useParams } from 'react-router'
 import { ArrowLeft, ArrowRight, BookOpen, Check, ChevronDown, Clock, FlaskConical, GraduationCap, Lightbulb, Trophy, Workflow } from 'lucide-react'
 import type { Lesson, LessonBlock, LessonType } from '@/types'
 import { pathById } from '@/data/learningPaths'
+import { labDone, type LabKey } from '@/data/labs'
 import { challengeById } from '@/data/challenges'
 import { serviceById } from '@/data/awsServices'
 import { useLearningStore } from '@/store/learningStore'
@@ -55,6 +56,7 @@ export default function LearningPathDetails() {
   const { hash } = useLocation()
   const path = pathById[pathId]
   const completed = useLearningStore((s) => s.completedLessons)
+  const labMissions = useLearningStore((s) => s.labMissions)
   const toggle = useLearningStore((s) => s.toggleLesson)
   const setLast = useLearningStore((s) => s.setLastLesson)
   const [expanded, setExpanded] = useState<string | null>(hash ? hash.slice(1) : null)
@@ -148,6 +150,18 @@ export default function LearningPathDetails() {
                               <span>{t.paths.lessonTypes[l.type]}</span>
                               <span>·</span>
                               <span>{t.common.minutesCount(l.minutes)}</span>
+                              {l.lab &&
+                                (() => {
+                                  const p = labDone((l.lab.route === '/docker-lab' ? 'docker' : 'k8s') as LabKey, labMissions, l.lab.group)
+                                  return (
+                                    <>
+                                      <span>·</span>
+                                      <span className={cn(p.done === p.total && 'text-success')} data-lab-progress>
+                                        {t.paths.labMissions(p.done, p.total)}
+                                      </span>
+                                    </>
+                                  )
+                                })()}
                             </div>
                           </div>
                           {l.summary || l.body ? (

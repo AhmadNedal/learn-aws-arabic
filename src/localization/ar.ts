@@ -147,6 +147,12 @@ export const ar = {
   },
 
   dashboard: {
+    labsTitle: 'المختبرات العملية',
+    labDocker: 'مختبر Docker',
+    labK8s: 'مختبر Kubernetes',
+    labStart: 'ابدأ المختبر',
+    labContinue: 'كمّل من وين وقفت',
+    labReview: 'خلّصت كل المهام، ارجع جرّب',
     greeting: (name: string) => (name ? `أهلاً ${name}` : 'أهلاً بك'),
     greetingSub: 'هذه نظرة سريعة على رحلتك في تعلّم AWS.',
     level: 'مستوى الخبرة',
@@ -478,6 +484,7 @@ export const ar = {
     progress: 'نسبة الإنجاز',
     markDone: 'وضع علامة كمكتمل',
     markUndone: 'إلغاء الإكمال',
+    labMissions: (done: number, total: number) => `${done} من ${total} مهام`,
     lessonTypes: { concept: 'مفهوم', service: 'خدمة', practice: 'تطبيق عملي', challenge: 'تحدٍ', lab: 'مختبر' },
     openLesson: 'افتح',
     pathDone: 'أكملت هذا المسار بالكامل!',
@@ -580,6 +587,8 @@ export const ar = {
     paneMissions: 'المهام',
     paneTerminal: 'الطرفية',
     currentMission: 'المهمة الحالية',
+    didYouMean: 'قصدك',
+    complete: 'إكمال الأمر',
   },
   k8sLab: {
     title: 'مختبر Kubernetes',

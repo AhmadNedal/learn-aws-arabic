@@ -1,0 +1,52 @@
+name: CI
+
+# Checks every pull request (including from forks) and every push to main: lint, unit tests, build, and the browser
+# tests of the terminal labs. It needs no secrets and never deploys.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+      - name: Install the browser for the lab tests
+        run: npx playwright install --with-deps chromium
+
+      - name: Lab browser tests
+        run: npm run test:e2e:labs
+
+      - name: Keep the test report when the lab tests fail
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: lab-test-results
+          path: test-results
+          retention-days: 7

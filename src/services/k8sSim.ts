@@ -1197,6 +1197,8 @@ export function runK8s(s: K8sState, line: string): SimLine[] | 'clear' {
   }
   const sub = line.match(/\$\((kubectl get (?:svc|service|ingress|ing) [^)]*)\)/)
   if (sub) {
+    // the whole line is one command: time moves before the inner command reads the address
+    s.clock += 60_000
     // Command substitution, only for reading a service address: curl http://$(kubectl get svc NAME -o jsonpath=...)
     const inner = kubectl(s, tokenize(sub[1]).slice(1))
     const value = inner.find((l) => l.kind === 'out')
@@ -1205,7 +1207,7 @@ export function runK8s(s: K8sState, line: string): SimLine[] | 'clear' {
   }
   const words = tokenize(line.trim())
   if (!words.length) return []
-  s.clock += 60_000
+  if (!sub) s.clock += 60_000
   const [cmd, ...args] = words
   if (cmd === 'clear') return 'clear'
   if (cmd === 'ls') return out(Object.keys(s.files).join('  '))
@@ -1232,6 +1234,69 @@ export function runK8s(s: K8sState, line: string): SimLine[] | 'clear' {
   if (cmd === 'docker') return [note('notKubectl', 'docker')]
   return [note('notKubectl', cmd)]
 }
+
+/** Commands this lab understands, for Tab completion and "did you mean" (mission hints are added by the page) */
+export const K8S_COMMANDS = [
+  'help',
+  'ls',
+  'clear',
+  'curl localhost:',
+  'kubectl version',
+  'kubectl cluster-info',
+  'kubectl get nodes',
+  'kubectl get pods',
+  'kubectl get pods -o wide',
+  'kubectl get pods -n kube-system',
+  'kubectl get deployments',
+  'kubectl get svc',
+  'kubectl get all',
+  'kubectl get ingress',
+  'kubectl get endpoints ',
+  'kubectl get secrets',
+  'kubectl get configmaps',
+  'kubectl get hpa',
+  'kubectl get namespaces',
+  'kubectl create deployment ',
+  'kubectl create secret generic ',
+  'kubectl create configmap ',
+  'kubectl apply -f ',
+  'kubectl delete -f ',
+  'kubectl delete pod ',
+  'kubectl delete pods -l app=',
+  'kubectl delete deployment ',
+  'kubectl delete svc ',
+  'kubectl delete ingress ',
+  'kubectl expose deployment ',
+  'kubectl port-forward svc/',
+  'kubectl scale deployment ',
+  'kubectl autoscale deployment ',
+  'kubectl set image deployment/',
+  'kubectl rollout status deployment/',
+  'kubectl rollout history deployment/',
+  'kubectl rollout undo deployment/',
+  'kubectl rollout restart deployment/',
+  'kubectl describe pod ',
+  'kubectl logs ',
+  'kubectl config current-context',
+  'kubectl config get-contexts',
+  'kubectl config use-context ',
+  'eksctl create cluster --name ',
+  'eksctl get cluster',
+  'eksctl delete cluster --name ',
+  'eksctl create iamserviceaccount ',
+  'eksctl utils associate-iam-oidc-provider --cluster ',
+  'helm version',
+  'helm repo add eks https://aws.github.io/eks-charts',
+  'helm repo update',
+  'helm repo list',
+  'helm install ',
+  'helm upgrade ',
+  'helm list -A',
+  'helm uninstall ',
+  'aws eks update-kubeconfig --region us-east-1 --name ',
+  'aws eks list-clusters',
+  'aws sts get-caller-identity',
+]
 
 /** Lab missions: each checks the state and the learner's actions. Text lives in ar.ts under k8sLab.missions. */
 const after = (s: K8sState, first: (e: string) => boolean, then: (e: string) => boolean) => {

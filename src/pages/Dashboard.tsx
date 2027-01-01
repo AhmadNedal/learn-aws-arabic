@@ -1,7 +1,7 @@
 import { useMemo } from 'react'
 import { Link, useNavigate } from 'react-router'
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip as ReTooltip, XAxis, YAxis } from 'recharts'
-import { Activity, ArrowLeft, Award, BookOpen, CalendarDays, CheckCircle2, Clock, Flame, FolderKanban, GraduationCap, LayoutTemplate, Play, Sparkles, Trophy, Workflow } from 'lucide-react'
+import { Activity, ArrowLeft, Award, BookOpen, Boxes, CalendarDays, CheckCircle2, Clock, FlaskConical, Flame, FolderKanban, GraduationCap, LayoutTemplate, Play, ShipWheel, Sparkles, Trophy, Workflow } from 'lucide-react'
 import { cn } from '@/utils/cn'
 import { useUserStore } from '@/store/userStore'
 import { badges } from '@/data/badges'
@@ -11,6 +11,8 @@ import { useArchitectureStore } from '@/store/architectureStore'
 import { serviceById } from '@/data/awsServices'
 import { learningPaths, pathLessons } from '@/data/learningPaths'
 import { dailyFor } from '@/data/daily'
+import { LAB_ROUTES, labDone, type LabKey } from '@/data/labs'
+import { useLabStore } from '@/store/labStore'
 import { Badge, Card, DifficultyBadge, EmptyState, ProgressBar, ProgressRing, SectionTitle } from '@/components/common/ui'
 import { ButtonLink } from '@/components/common/Button'
 import { ServiceIcon } from '@/components/common/ServiceIcon'
@@ -57,6 +59,50 @@ function DailyCard() {
         </span>
       </Card>
     </Link>
+  )
+}
+
+/** The two terminal labs with their progress; the one used last comes first */
+function LabsCard() {
+  const owned = useLearningStore((s) => s.labMissions)
+  const sessions = useLabStore((s) => s.sessions)
+  const labs: { key: LabKey; icon: typeof Boxes; title: string }[] = [
+    { key: 'docker', icon: Boxes, title: t.dashboard.labDocker },
+    { key: 'k8s', icon: ShipWheel, title: t.dashboard.labK8s },
+  ]
+  labs.sort((a, b) => (sessions[b.key]?.at ?? 0) - (sessions[a.key]?.at ?? 0))
+  return (
+    <section data-labs-dashboard>
+      <SectionTitle icon={<FlaskConical className="size-4" />}>{t.dashboard.labsTitle}</SectionTitle>
+      <div className="grid gap-4 sm:grid-cols-2">
+        {labs.map(({ key, icon: Icon, title }) => {
+          const p = labDone(key, owned)
+          const started = p.done > 0 || Boolean(sessions[key]?.state)
+          const finished = p.done === p.total
+          return (
+            <Link key={key} to={LAB_ROUTES[key]} className="group block" data-lab-card={key}>
+              <Card className="flex h-full flex-col gap-3 p-5 transition-colors group-hover:border-line-strong">
+                <div className="flex items-center gap-3">
+                  <span className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-aws-soft">
+                    <Icon className="size-5.5 text-aws" />
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <h3 className="font-semibold">{title}</h3>
+                    <div className="text-xs text-muted">{t.paths.labMissions(p.done, p.total)}</div>
+                  </div>
+                  {finished && <CheckCircle2 className="size-5 text-success" />}
+                </div>
+                <ProgressBar value={(p.done / p.total) * 100} />
+                <span className="inline-flex items-center gap-1.5 text-sm font-medium text-aws">
+                  {finished ? t.dashboard.labReview : started ? t.dashboard.labContinue : t.dashboard.labStart}
+                  <ArrowLeft className="size-4 transition-transform group-hover:-translate-x-1" />
+                </span>
+              </Card>
+            </Link>
+          )
+        })}
+      </div>
+    </section>
   )
 }
 
@@ -251,6 +297,9 @@ export default function Dashboard() {
           </Card>
         </div>
       </section>
+
+      {/* Terminal labs */}
+      <LabsCard />
 
       {/* سلسلة الأيام والشارات */}
       <StreakStrip />

@@ -6,13 +6,15 @@
  */
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { Link, useSearchParams } from 'react-router'
-import { ArrowRight, Check, FileCode2, FlaskConical, ListChecks, RotateCcw, SquareTerminal } from 'lucide-react'
-import { trimRun, type LabMission, type LabState, type SimLine } from '@/services/labShell'
+import { ArrowRight, ArrowRightToLine, Check, FileCode2, FlaskConical, ListChecks, RotateCcw, SquareTerminal, Wand2 } from 'lucide-react'
+import { completeLine, suggestLine, trimRun, type LabMission, type LabState, type SimLine } from '@/services/labShell'
 import { Card, PageHeader } from '@/components/common/ui'
 import { Button } from '@/components/common/Button'
 import { ask } from '@/store/uiStore'
 import { useLabStore, type LabId, type LabLine } from '@/store/labStore'
 import { useLearningStore } from '@/store/learningStore'
+import { learningPaths } from '@/data/learningPaths'
+import { LAB_ROUTES } from '@/data/labs'
 import { cn } from '@/utils/cn'
 
 export interface LabText {
@@ -41,6 +43,8 @@ export interface LabChrome {
   paneMissions: string
   paneTerminal: string
   currentMission: string
+  didYouMean: string
+  complete: string
 }
 
 interface Props<S extends LabState> {
@@ -55,6 +59,8 @@ interface Props<S extends LabState> {
   restore?: (s: S) => S
   run: (s: S, line: string) => SimLine[] | 'clear'
   defaultFile: string
+  /** Commands the lab understands, for Tab completion and suggestions (mission hints and files are added here) */
+  commands: readonly string[]
 }
 
 type Line = LabLine
@@ -88,7 +94,9 @@ function Mixed({ text }: { text: string }) {
   )
 }
 
-export function TerminalLab<S extends LabState>({ labId, backTo, text: L, chrome, groups, missions, initial, restore, run, defaultFile }: Props<S>) {
+const UNKNOWN_NOTES = ['unknown', 'notDocker', 'notKubectl', 'awsUnknown']
+
+export function TerminalLab<S extends LabState>({ labId, backTo, text: L, chrome, groups, missions, initial, restore, run, defaultFile, commands }: Props<S>) {
   const [params] = useSearchParams()
   const fromStore = () => {
     const sv = useLabStore.getState().sessions[labId]
@@ -144,13 +152,35 @@ export function TerminalLab<S extends LabState>({ labId, backTo, text: L, chrome
 
   const done = useMemo(() => new Set(missions.filter((m) => m.check(state)).map((m) => m.id)), [missions, state])
   useEffect(() => {
-    if (done.size) completeLabMissions(labId, [...done])
-  }, [done, labId, completeLabMissions])
+    if (!done.size) return
+    completeLabMissions(labId, [...done])
+    // a lab lesson in a path is done once every mission of its group has been completed
+    const owned = useLearningStore.getState().labMissions
+    const fullGroups = groups.filter((g) => missions.filter((m) => m.group === g).every((m) => owned[`${labId}:${m.id}`]))
+    const lessons = learningPaths.flatMap((p) => p.modules.flatMap((m) => m.lessons)).filter((l) => l.lab?.route === LAB_ROUTES[labId] && fullGroups.includes(l.lab.group))
+    if (lessons.length) useLearningStore.getState().completeLessons(lessons.map((l) => l.id))
+  }, [done, labId, completeLabMissions, groups, missions])
   const groupMissions = missions.filter((m) => m.group === group)
   const current = groupMissions.find((m) => !done.has(m.id))?.id
   const currentText = current ? L.missions[current] : null
 
   const noteText = (l: Extract<SimLine, { kind: 'note' }>) => L.notes[l.key]?.(l.arg ?? '') ?? l.key
+  const fileNames = Object.keys(state.files).join('|')
+  const vocab = useMemo(() => [...new Set([...commands, ...Object.values(L.missions).flatMap((m) => m.hints), ...fileNames.split('|').map((f) => `cat ${f}`)])], [commands, L.missions, fileNames])
+
+  /** Tab: complete as far as the known commands agree, or list the choices like a shell */
+  const complete = () => {
+    const r = completeLine(input, vocab)
+    if (r.value !== input) setInput(r.value)
+    else if (r.options.length) {
+      const shown: Line[] = [
+        { kind: 'in', text: input },
+        { kind: 'out', text: r.options.join('   ') },
+      ]
+      setLines((cur) => [...cur, ...shown].slice(-400))
+    }
+    field.current?.focus({ preventScroll: true })
+  }
 
   const exec = (line: string) => {
     const cmd = line.trim()
@@ -167,6 +197,9 @@ export function TerminalLab<S extends LabState>({ labId, backTo, text: L, chrome
       return
     }
     const add: Line[] = [{ kind: 'in', text: cmd }, ...r.map((l): Line => (l.kind === 'note' ? { kind: 'note', text: noteText(l) } : l))]
+    const lost = r.some((l) => (l.kind === 'note' && UNKNOWN_NOTES.includes(l.key)) || (l.kind === 'err' && /unknown (command|flag)|doesn't have a resource type/.test(l.text)))
+    const meant = lost ? suggestLine(cmd, vocab) : null
+    if (meant) add.push({ kind: 'suggest', text: meant })
     setLines((cur) => [...cur, ...add].slice(-400))
     setState(next)
     field.current?.focus({ preventScroll: true })
@@ -194,7 +227,10 @@ export function TerminalLab<S extends LabState>({ labId, backTo, text: L, chrome
 
   const onKey = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === 'Enter') exec(input)
-    else if (e.key === 'ArrowUp' && history.length) {
+    else if (e.key === 'Tab') {
+      e.preventDefault()
+      complete()
+    } else if (e.key === 'ArrowUp' && history.length) {
       e.preventDefault()
       const next = cursor < 0 ? history.length - 1 : Math.max(0, cursor - 1)
       setCursor(next)
@@ -351,22 +387,43 @@ export function TerminalLab<S extends LabState>({ labId, backTo, text: L, chrome
               role="log"
               aria-live="polite"
             >
-              {lines.map((l, i) => (
-                <pre
-                  key={i}
-                  dir={l.kind === 'note' || l.kind === 'info' ? 'rtl' : 'ltr'}
-                  className={cn(
-                    l.kind === 'out' ? 'whitespace-pre' : 'break-words whitespace-pre-wrap',
-                    l.kind === 'in' && 'text-aws',
-                    l.kind === 'err' && 'text-danger',
-                    l.kind === 'info' && 'font-sans text-muted',
-                    l.kind === 'note' && 'my-1 rounded-lg border border-accent/30 bg-accent-soft/30 px-2 py-1 font-sans text-accent',
-                    l.kind === 'out' && 'text-fg',
-                  )}
-                >
-                  {l.kind === 'in' ? `$ ${l.text}` : l.kind === 'note' || l.kind === 'info' ? <Mixed text={l.text} /> : l.text}
-                </pre>
-              ))}
+              {lines.map((l, i) =>
+                l.kind === 'suggest' ? (
+                  <div key={i} dir="rtl" className="my-1 font-sans">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        exec(l.text)
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-aws/40 bg-aws-soft/30 px-2 py-1 text-aws hover:bg-aws-soft/60"
+                      data-suggest
+                    >
+                      <Wand2 className="size-3.5" />
+                      {chrome.didYouMean}:{' '}
+                      <bdi dir="ltr" className="font-mono">
+                        {l.text}
+                      </bdi>
+                      ؟
+                    </button>
+                  </div>
+                ) : (
+                  <pre
+                    key={i}
+                    dir={l.kind === 'note' || l.kind === 'info' ? 'rtl' : 'ltr'}
+                    className={cn(
+                      l.kind === 'out' ? 'whitespace-pre' : 'break-words whitespace-pre-wrap',
+                      l.kind === 'in' && 'text-aws',
+                      l.kind === 'err' && 'text-danger',
+                      l.kind === 'info' && 'font-sans text-muted',
+                      l.kind === 'note' && 'my-1 rounded-lg border border-accent/30 bg-accent-soft/30 px-2 py-1 font-sans text-accent',
+                      l.kind === 'out' && 'text-fg',
+                    )}
+                  >
+                    {l.kind === 'in' ? `$ ${l.text}` : l.kind === 'note' || l.kind === 'info' ? <Mixed text={l.text} /> : l.text}
+                  </pre>
+                ),
+              )}
               <div className="flex items-center gap-2">
                 <span className="text-aws">$</span>
                 <input
@@ -384,6 +441,20 @@ export function TerminalLab<S extends LabState>({ labId, backTo, text: L, chrome
                   onChange={(e) => setInput(e.target.value)}
                   onKeyDown={onKey}
                 />
+                {/* phones have no Tab key */}
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    complete()
+                  }}
+                  className="flex items-center gap-1 rounded-md border border-line px-1.5 py-0.5 font-sans text-[0.68rem] text-muted lg:hidden"
+                  aria-label={chrome.complete}
+                  data-complete
+                >
+                  <ArrowRightToLine className="size-3.5" />
+                  Tab
+                </button>
               </div>
             </div>
           </Card>

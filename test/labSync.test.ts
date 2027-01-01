@@ -4,7 +4,8 @@ import { applySchema } from '../worker/db.ts'
 import { handleSync } from '../worker/sync.ts'
 import { USER_A, USER_B } from './helpers/env.ts'
 import { compactSession, mergeLabSessions, MAX_LINES, type LabSession } from '../src/store/labStore.ts'
-import { LAB_MISSIONS } from '../src/data/labs.ts'
+import { LAB_GROUPS, LAB_MISSIONS } from '../src/data/labs.ts'
+import { learningPaths } from '../src/data/learningPaths.ts'
 import { DOCKER_MISSIONS } from '../src/services/dockerSim.ts'
 import { K8S_MISSIONS } from '../src/services/k8sSim.ts'
 
@@ -46,8 +47,19 @@ describe('lab progress sync', () => {
     expect((s.state as { events: string[] }).events.length).toBeLessThanOrEqual(800)
   })
 
-  it('lists the same missions the badges count', () => {
+  it('lists the same missions and groups as the simulators', () => {
     expect(LAB_MISSIONS.docker).toEqual(DOCKER_MISSIONS.map((m) => m.id))
     expect(LAB_MISSIONS.k8s).toEqual(K8S_MISSIONS.map((m) => m.id))
+    for (const m of DOCKER_MISSIONS) expect(LAB_GROUPS.docker[m.group] as readonly string[]).toContain(m.id)
+    for (const m of K8S_MISSIONS) expect(LAB_GROUPS.k8s[m.group] as readonly string[]).toContain(m.id)
+  })
+
+  it('every lab lesson in the paths opens an existing mission group', () => {
+    const lessons = learningPaths.flatMap((p) => p.modules.flatMap((m) => m.lessons)).filter((l) => l.lab)
+    expect(lessons.length).toBeGreaterThan(0)
+    for (const l of lessons) {
+      const lab = l.lab!.route === '/docker-lab' ? 'docker' : 'k8s'
+      expect(Object.keys(LAB_GROUPS[lab]), l.id).toContain(l.lab!.group)
+    }
   })
 })

@@ -66,6 +66,8 @@ interface LearningState {
   labMissions: Record<string, number>
 
   completeLabMissions: (lab: string, missionIds: string[]) => void
+  /** Marks lessons done without touching the last opened lesson (used when a lab lesson's missions are all done) */
+  completeLessons: (lessonIds: string[]) => void
 
   answerDaily: (key: string, answer: Omit<DailyAnswer, 'at'>) => void
 
@@ -106,6 +108,14 @@ export const useLearningStore = create<LearningState>()(
         const now = Date.now()
         set({ labMissions: { ...owned, ...Object.fromEntries(fresh.map((id) => [`${lab}:${id}`, now])) } })
         get().recordActivity('lab')
+      },
+
+      completeLessons: (lessonIds) => {
+        const done = get().completedLessons
+        const fresh = lessonIds.filter((id) => !done[id])
+        if (!fresh.length) return
+        const now = Date.now()
+        set({ completedLessons: { ...done, ...Object.fromEntries(fresh.map((id) => [id, now])) } })
       },
 
       answerDaily: (key, answer) => {

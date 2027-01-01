@@ -10,7 +10,8 @@ import { persistStorage, STORAGE_KEYS } from '@/services/storageService'
 export type LabId = 'docker' | 'k8s'
 
 export interface LabLine {
-  kind: 'in' | 'out' | 'err' | 'note' | 'info'
+  /** suggest: a command the learner probably meant, shown as a button */
+  kind: 'in' | 'out' | 'err' | 'note' | 'info' | 'suggest'
   text: string
 }
 

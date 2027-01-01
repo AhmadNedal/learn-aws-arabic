@@ -90,3 +90,46 @@ export function trimRun(raw: string) {
     run = run.slice(0, -1).trimEnd()
   }
 }
+
+/** Edit distance between two strings (insert, delete, replace, swap of neighbours count 1 each) */
+export function editDistance(a: string, b: string): number {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array<number>(b.length).fill(0)])
+  for (let j = 1; j <= b.length; j++) d[0][j] = j
+  for (let i = 1; i <= a.length; i++)
+    for (let j = 1; j <= b.length; j++) {
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1))
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1)
+    }
+  return d[a.length][b.length]
+}
+
+/**
+ * Tab completion against the commands a lab knows. Completes as far as all matches agree, like a shell; when nothing
+ * more can be added and several commands match, returns them as options to show.
+ */
+export function completeLine(input: string, vocab: readonly string[]): { value: string; options: string[] } {
+  if (!input.trim()) return { value: input, options: [] }
+  const hits = [...new Set(vocab.filter((v) => v.startsWith(input) && v !== input))]
+  if (!hits.length) return { value: input, options: [] }
+  let common = hits[0]
+  for (const h of hits) while (!h.startsWith(common)) common = common.slice(0, -1)
+  if (common.length > input.length) return { value: common, options: [] }
+  return { value: input, options: hits.slice(0, 12) }
+}
+
+/** For a command the lab did not understand: the known command it most likely meant, keeping the learner's arguments */
+export function suggestLine(input: string, vocab: readonly string[]): string | null {
+  const words = input.trim().split(/\s+/)
+  let best: { d: number; n: number; s: string } | null = null
+  for (const v of vocab) {
+    const vw = v.split(' ').filter(Boolean)
+    const n = Math.min(words.length, vw.length, 3)
+    const typed = words.slice(0, n).join(' '),
+      known = vw.slice(0, n).join(' ')
+    const d = editDistance(typed, known)
+    if (d === 0 || d > Math.max(1, Math.floor(known.length / 6))) continue
+    const s = [...vw.slice(0, n), ...words.slice(n)].join(' ')
+    if (!best || d < best.d || (d === best.d && n > best.n)) best = { d, n, s }
+  }
+  return best && best.s !== input.trim() ? best.s : null
+}
