@@ -2602,6 +2602,10 @@ export const ar = {
       'ops.tags.missing': { title: 'مورد بدون وسوم', description: 'لا توجد وسوم مثل المالك أو البيئة، فيصعب توزيع التكلفة والمسؤولية.', remediation: 'اعتمد سياسة وسوم (Owner, Environment, Project) وطبقها بـ Tag Policies.' },
     },
   },
+  seo: {
+    labKicker: 'مختبر تفاعلي',
+    cardTag: 'مجاني وبالعربي',
+  },
 } as const
 
 export type Locale = typeof ar

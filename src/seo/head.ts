@@ -26,10 +26,13 @@ export function headTags(m: SeoMeta): Tag[] {
     { kind: 'meta', key: 'property', id: 'og:image', value: image },
     { kind: 'meta', key: 'property', id: 'og:image:width', value: '1200' },
     { kind: 'meta', key: 'property', id: 'og:image:height', value: '630' },
+    { kind: 'meta', key: 'property', id: 'og:image:type', value: 'image/png' },
+    { kind: 'meta', key: 'property', id: 'og:image:alt', value: m.heading },
     { kind: 'meta', key: 'name', id: 'twitter:card', value: 'summary_large_image' },
     { kind: 'meta', key: 'name', id: 'twitter:title', value: m.title },
     { kind: 'meta', key: 'name', id: 'twitter:description', value: m.description },
     { kind: 'meta', key: 'name', id: 'twitter:image', value: image },
+    { kind: 'meta', key: 'name', id: 'twitter:image:alt', value: m.heading },
   ]
   // الصفحات غير المفهرسة بلا رابط أساسي حتى لا تتعارض الإشارتان
   if (!m.noindex) tags.splice(2, 0, { kind: 'link', key: 'rel', id: 'canonical', value: url }, { kind: 'meta', key: 'property', id: 'og:url', value: url })

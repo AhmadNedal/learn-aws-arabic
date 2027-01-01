@@ -10,6 +10,7 @@ import { fixChallenges, fixChallengeById } from '@/data/fixChallenges'
 import { interviews, interviewById } from '@/data/interviews'
 import { learningPaths, pathById } from '@/data/learningPaths'
 import { templates } from '@/data/templates'
+import { t } from '@/localization'
 import { SITE_NAME, SITE_URL, absolute } from './site'
 
 export interface Crumb {
@@ -30,9 +31,15 @@ export interface SeoMeta {
   breadcrumbs: Crumb[]
   /** أولوية الصفحة في خريطة الموقع */
   priority: number
+  /** Short label above the title on the share image */
+  kicker: string
+  /** AWS icon file names (public/aws-icons) shown on the share image */
+  icons: string[]
 }
 
 const DEFAULT_IMAGE = '/og/default.png'
+/** Share image generated at build time for every indexable page except the home page */
+export const ogImagePath = (path: string) => (path === '/' ? DEFAULT_IMAGE : `/og${path}.png`)
 const MAX_DESC = 158
 
 /** وصف بطول مناسب لنتائج البحث، يُقص عند حدود الكلمات */
@@ -53,8 +60,34 @@ const website = {
   url: `${SITE_URL}/`,
   inLanguage: 'ar',
   description: 'منصة عربية مجانية لتعلّم خدمات AWS وتصميم البنى السحابية.',
+  publisher: { '@id': `${SITE_URL}/#organization` },
 }
-const publisher = { '@type': 'Organization', name: SITE_NAME, url: `${SITE_URL}/` }
+export const AUTHOR = { '@type': 'Person', name: 'Ahmad Nedal', url: 'https://github.com/AhmadNedal' }
+const organization = {
+  '@type': 'EducationalOrganization',
+  '@id': `${SITE_URL}/#organization`,
+  name: SITE_NAME,
+  alternateName: 'Sahaba',
+  url: `${SITE_URL}/`,
+  logo: { '@type': 'ImageObject', url: absolute('/icons/icon-512.png'), width: 512, height: 512 },
+  description: website.description,
+  founder: AUTHOR,
+  sameAs: ['https://github.com/AhmadNedal/learn-aws-arabic'],
+}
+const publisher = { '@id': organization['@id'] }
+
+/** AWS icon file names for the services a page is about (actors such as users have no AWS icon) */
+function awsIcons(ids: string[], max = 4): string[] {
+  const out: string[] = []
+  for (const id of ids) {
+    const s = serviceById[id]
+    const file = s && s.category !== 'general' ? /^\/aws-icons\/([\w-]+)\.svg$/.exec(s.icon)?.[1] : undefined
+    if (file && !out.includes(file)) out.push(file)
+    if (out.length === max) break
+  }
+  return out
+}
+const nodeServices = (nodes: { serviceId: string }[]) => nodes.map((n) => n.serviceId)
 
 function breadcrumbLd(crumbs: Crumb[]) {
   return {
@@ -72,12 +105,20 @@ function itemList(name: string, items: { name: string; path: string }[]) {
   }
 }
 
+/** An in-browser lab: an interactive, free learning resource */
+function labLd(path: string, name: string, teaches: string[]) {
+  return { '@type': 'LearningResource', name, learningResourceType: 'Interactive lab', interactivityType: 'active', teaches, inLanguage: 'ar', url: absolute(path), isAccessibleForFree: true, author: AUTHOR, publisher }
+}
+
 const HOME: Crumb = { name: 'الرئيسية', path: '/' }
 
 function page(path: string, t: string, description: string, opts: Partial<Omit<SeoMeta, 'path' | 'title' | 'description'>> & { crumbs?: Crumb[] } = {}): SeoMeta {
   const suffix = ` | ${SITE_NAME}`
   const crumbs = opts.crumbs ?? []
-  const jsonLd = [...(opts.jsonLd ?? [])]
+  const noindex = opts.noindex ?? false
+  const image = opts.image ?? (noindex ? DEFAULT_IMAGE : ogImagePath(path))
+  // Learning resources carry the page's share image so rich results can show it
+  const jsonLd = (opts.jsonLd ?? []).map((x) => (x['@type'] === 'WebSite' || x['@type'] === 'EducationalOrganization' || x.image ? x : { ...x, image: absolute(image) }))
   if (crumbs.length > 1) jsonLd.push(breadcrumbLd(crumbs))
   return {
     path,
@@ -85,11 +126,13 @@ function page(path: string, t: string, description: string, opts: Partial<Omit<S
     heading: opts.heading ?? (t.endsWith(suffix) ? t.slice(0, -suffix.length) : t),
     description: clip(description),
     type: opts.type ?? 'website',
-    noindex: opts.noindex ?? false,
-    image: opts.image ?? DEFAULT_IMAGE,
+    noindex,
+    image,
     jsonLd: jsonLd.map((x) => ({ '@context': 'https://schema.org', ...x })),
     breadcrumbs: crumbs,
     priority: opts.priority ?? 0.6,
+    kicker: opts.kicker ?? crumbs[1]?.name ?? SITE_NAME,
+    icons: opts.icons ?? awsIcons(['ec2', 's3', 'lambda', 'rds']),
   }
 }
 
@@ -115,7 +158,7 @@ export function seoFor(rawPath: string): SeoMeta {
       'منصة عربية مجانية لتعلّم خدمات AWS: شرح عربي لأكثر من 50 خدمة، ومصمم بنية سحابية بالسحب والإفلات مع محاكاة الضغط والأعطال، وامتحانات تجريبية للشهادات، وتمارين مقابلات System Design.',
       {
         heading: 'تعلّم AWS بالعربي، وصمّم بنيتك السحابية بإيدك',
-        jsonLd: [website, { ...publisher, '@type': 'EducationalOrganization', description: website.description }],
+        jsonLd: [website, organization],
         priority: 1,
       },
     )
@@ -136,13 +179,14 @@ export function seoFor(rawPath: string): SeoMeta {
             jsonLd: [{ '@type': 'CollectionPage', name: 'خدمات AWS بالعربي', inLanguage: 'ar', isPartOf: { '@id': website['@id'] }, mainEntity: itemList('خدمات AWS', items) }],
             crumbs: [HOME, { name: 'خدمات AWS', path: '/services' }],
             priority: 0.9,
+            icons: awsIcons(['ec2', 's3', 'lambda', 'dynamodb']),
           },
         )
       }
       const s = serviceById[parts[1]]
       if (!s || !s.learnable || parts.length > 2) break
       const p = `/services/${s.id}`
-      return page(p, title(`شرح ${s.name} بالعربي مع أمثلة`), `${s.description} تعلّم متى تستخدم ${s.shortName} وكيف تربطها بباقي خدمات AWS، مع أمثلة عملية وأفضل الممارسات بالعربي.`, {
+      return page(p, title(`ما هي ${s.name}؟ شرح بالعربي مع أمثلة`), `${s.description} تعلّم متى تستخدم ${s.shortName} وكيف تربطها بباقي خدمات AWS، مع أمثلة عملية وأفضل الممارسات بالعربي.`, {
         type: 'article',
         heading: `${s.name}: ${s.role}`,
         jsonLd: [
@@ -154,12 +198,14 @@ export function seoFor(rawPath: string): SeoMeta {
             url: absolute(p),
             about: { '@type': 'Thing', name: s.name },
             educationalLevel: 'beginner',
+            isAccessibleForFree: true,
             isPartOf: { '@id': website['@id'] },
+            author: AUTHOR,
             publisher,
           },
         ],
         crumbs: [HOME, { name: 'خدمات AWS', path: '/services' }, { name: s.name, path: p }],
-        image: `/og/default.png`,
+        icons: awsIcons([s.id]),
         priority: 0.8,
       })
     }
@@ -182,6 +228,7 @@ export function seoFor(rawPath: string): SeoMeta {
           ],
           crumbs: [HOME, { name: 'قاموس المصطلحات', path: '/glossary' }],
           priority: 0.9,
+          icons: awsIcons(['vpc', 'iam', 'cloudwatch', 'route53']),
         },
       )
     case 'exams': {
@@ -204,6 +251,7 @@ export function seoFor(rawPath: string): SeoMeta {
             ],
             crumbs: [HOME, { name: 'الامتحانات التجريبية', path: '/exams' }],
             priority: 0.9,
+            icons: awsIcons(['iam', 'ec2', 's3', 'vpc']),
           },
         )
       const e = examMetas.find((x) => x.id === parts[1])
@@ -230,6 +278,7 @@ export function seoFor(rawPath: string): SeoMeta {
           ],
           crumbs: [HOME, { name: 'الامتحانات التجريبية', path: '/exams' }, { name: e.code, path: p }],
           priority: 0.9,
+          icons: awsIcons(e.id === 'clf' ? ['iam', 'ec2', 's3', 'cloudwatch'] : ['vpc', 'elb', 'rds', 'cloudfront']),
         },
       )
     }
@@ -249,6 +298,7 @@ export function seoFor(rawPath: string): SeoMeta {
           ],
           crumbs: [HOME, { name: 'المسارات التعليمية', path: '/paths' }],
           priority: 0.8,
+          icons: awsIcons(['ec2', 'ecs', 'eks', 'lambda']),
         })
       const lp = pathById[parts[1]]
       if (!lp || parts.length > 2) break
@@ -262,6 +312,7 @@ export function seoFor(rawPath: string): SeoMeta {
             inLanguage: 'ar',
             url: absolute(p),
             provider: publisher,
+            author: AUTHOR,
             isAccessibleForFree: true,
             timeRequired: `PT${lp.hours}H`,
             hasCourseInstance: { '@type': 'CourseInstance', courseMode: 'online', courseWorkload: `PT${lp.hours}H` },
@@ -270,6 +321,7 @@ export function seoFor(rawPath: string): SeoMeta {
         ],
         crumbs: [HOME, { name: 'المسارات التعليمية', path: '/paths' }, { name: lp.title, path: p }],
         priority: 0.8,
+        icons: awsIcons(lp.services),
       })
     }
     case 'challenges': {
@@ -285,6 +337,7 @@ export function seoFor(rawPath: string): SeoMeta {
           ],
           crumbs: [HOME, { name: 'التحديات', path: '/challenges' }],
           priority: 0.8,
+          icons: awsIcons(['alb', 'ec2', 'rds', 'elb', 'sqs']),
         })
       if (parts[1] === 'fix') {
         const c = fixChallengeById[parts[2]]
@@ -295,6 +348,7 @@ export function seoFor(rawPath: string): SeoMeta {
             { '@type': 'LearningResource', name: c.title, description: c.scenario, learningResourceType: 'Exercise', inLanguage: 'ar', url: absolute(p), isAccessibleForFree: true, timeRequired: `PT${c.minutes}M` },
           ],
           crumbs: [HOME, { name: 'التحديات', path: '/challenges' }, { name: c.title, path: p }],
+          icons: awsIcons(nodeServices(c.design.nodes)),
         })
       }
       const c = challengeById[parts[1]]
@@ -303,6 +357,7 @@ export function seoFor(rawPath: string): SeoMeta {
       return page(p, title(c.title.length > 50 ? c.title : `تحدي: ${c.title}`), c.scenario, {
         jsonLd: [{ '@type': 'LearningResource', name: c.title, description: c.scenario, learningResourceType: 'Exercise', inLanguage: 'ar', url: absolute(p), isAccessibleForFree: true, timeRequired: `PT${c.minutes}M` }],
         crumbs: [HOME, { name: 'التحديات', path: '/challenges' }, { name: c.title, path: p }],
+        icons: awsIcons(c.suggestedServices),
       })
     }
     case 'interviews': {
@@ -325,6 +380,7 @@ export function seoFor(rawPath: string): SeoMeta {
             ],
             crumbs: [HOME, { name: 'مقابلات System Design', path: '/interviews' }],
             priority: 0.8,
+            icons: awsIcons(['apigateway', 'lambda', 'dynamodb', 'cloudfront']),
           },
         )
       const q = interviewById[parts[1]]
@@ -335,6 +391,7 @@ export function seoFor(rawPath: string): SeoMeta {
           { '@type': 'LearningResource', name: q.title, description: q.prompt, learningResourceType: 'Interview practice', inLanguage: 'ar', url: absolute(p), isAccessibleForFree: true, timeRequired: `PT${q.minutes}M` },
         ],
         crumbs: [HOME, { name: 'مقابلات System Design', path: '/interviews' }, { name: q.title, path: p }],
+        icons: awsIcons(['cloudfront', 'elb', 'elasticache', 'dynamodb']),
       })
     }
     case 'daily':
@@ -342,6 +399,7 @@ export function seoFor(rawPath: string): SeoMeta {
       return page('/daily', title('تحدّي AWS اليومي: سؤال كل يوم بالعربي'), 'سؤال واحد كل يوم من أسئلة شهادات AWS (Cloud Practitioner و Solutions Architect) مع شرح عربي للإجابة. جاوب بدقيقة وحافظ على سلسلة أيامك.', {
         crumbs: [HOME, { name: 'تحدّي اليوم', path: '/daily' }],
         priority: 0.7,
+        icons: awsIcons(['ec2', 's3', 'iam', 'lambda']),
       })
     case 'docker-lab':
       if (parts.length > 1) break
@@ -350,8 +408,11 @@ export function seoFor(rawPath: string): SeoMeta {
         title('مختبر Docker بالعربي: جرّب الحاويات بالمتصفح'),
         'طرفية Docker تعليمية داخل المتصفح بمهام موجّهة: شغّل حاويات، وابنِ صورتك من Dockerfile، وشغّل تطبيقاً مع قاعدة بيانات بـ Docker Compose، وارفع الصورة لـ Amazon ECR وشغّلها على ECS وFargate، بدون أي تثبيت.',
         {
+          jsonLd: [labLd('/docker-lab', 'مختبر Docker بالعربي', ['Docker', 'Dockerfile', 'Docker Compose', 'Amazon ECR', 'Amazon ECS'])],
           crumbs: [HOME, { name: 'المسارات التعليمية', path: '/paths' }, { name: 'مختبر Docker', path: '/docker-lab' }],
           priority: 0.7,
+          kicker: t.seo.labKicker,
+          icons: awsIcons(['ecr', 'ecs', 'fargate']),
         },
       )
     case 'k8s-lab':
@@ -361,8 +422,11 @@ export function seoFor(rawPath: string): SeoMeta {
         title('مختبر Kubernetes بالعربي: kubectl وAmazon EKS بالمتصفح'),
         'طرفية Kubernetes تعليمية داخل المتصفح بمهام موجّهة: أنشئ Deployment وService، وجرّب الإصلاح الذاتي والتوسّع والتحديث والرجوع عن نسخة خربانة، وبعدين اعمل عنقود Amazon EKS وانشر عليه ونظّف وراك، بدون أي تثبيت أو تكلفة.',
         {
+          jsonLd: [labLd('/k8s-lab', 'مختبر Kubernetes بالعربي', ['Kubernetes', 'kubectl', 'Helm', 'Amazon EKS'])],
           crumbs: [HOME, { name: 'المسارات التعليمية', path: '/paths' }, { name: 'مختبر Kubernetes', path: '/k8s-lab' }],
           priority: 0.7,
+          kicker: t.seo.labKicker,
+          icons: awsIcons(['eks', 'elb', 'ecr']),
         },
       )
     case 'templates':
@@ -385,6 +449,7 @@ export function seoFor(rawPath: string): SeoMeta {
           ],
           crumbs: [HOME, { name: 'التصاميم الجاهزة', path: '/templates' }],
           priority: 0.7,
+          icons: awsIcons(templates.flatMap((x) => nodeServices(x.nodes))),
         },
       )
   }
